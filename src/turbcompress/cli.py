@@ -9,12 +9,13 @@ import click
 
 from .batch import (
     DEFAULT_COMPRESS_PATTERN,
-    DEFAULT_DECOMPRESS_PATTERN,
+    DEFAULT_COMPRESSED_REGEX,
+    DEFAULT_DECOMPRESS_PATTERNS,
     DEFAULT_FIELD_REGEX,
-    DEFAULT_ZFP_REGEX,
 )
-from .compress import compress_file, decompress_file
+from .codecs import CodecUnavailable, check_mode, codec_names, extension, get_codec
 from .metadata import FieldMetadata, metadata_path_for
+from .pipeline import compress_file, decompress_file
 
 _SHAPE_INT = re.compile(r"^[0-9]+$")
 
@@ -59,7 +60,7 @@ def _parse_shape(ctx, param, value):
     except ValueError:
         raise click.BadParameter(f"expected 1-4 integers, got {value!r}")
     if not 1 <= len(shape) <= 4:
-        raise click.BadParameter(f"takes 1-4 dims (zfp limit), got {len(shape)}")
+        raise click.BadParameter(f"takes 1-4 dims, got {len(shape)}")
     if any(n < 1 for n in shape):
         raise click.BadParameter(f"dims must be positive, got {shape}")
     return shape
@@ -110,20 +111,24 @@ _order_opt = click.option(
     type=click.Choice(["C", "F"]),
     help="Memory order.",
 )
+_codec_opt = click.option(
+    "--codec",
+    required=True,
+    type=click.Choice(codec_names()),
+    help="Compressor to use.",
+)
 _mode_opt = click.option(
     "--mode",
-    default="fixed_accuracy",
-    show_default=True,
-    type=click.Choice(
-        ["fixed_rate", "fixed_precision", "fixed_accuracy", "reversible"]
-    ),
-    help="zfp compression mode.",
+    default=None,
+    help="Codec mode (default: the codec's default). "
+         "zfp: fixed_accuracy (default), fixed_rate, fixed_precision.",
 )
 _param_opt = click.option(
     "--param",
     type=float,
     required=True,
-    help="Mode parameter: rate (bits/val), precision (bits), or tolerance.",
+    help="Mode parameter. zfp: fixed_accuracy = absolute error tolerance, "
+         "fixed_rate = bits per value, fixed_precision = bit planes kept.",
 )
 _json_opt = click.option(
     "--json", "as_json", is_flag=True, default=False, help="Output as JSON."
@@ -143,6 +148,19 @@ _dry_run_opt = click.option(
     help="List the files that would be processed / skipped and exit; writes nothing.",
 )
 _workers_opt = click.option("--workers", default=1, show_default=True, type=click.IntRange(min=1))
+
+
+def _resolve_mode(codec, mode):
+    """Return mode (or the codec's default), checked against the codec."""
+    try:
+        c = get_codec(codec)
+        mode = mode or c.DEFAULT_MODE
+        check_mode(codec, mode)
+    except CodecUnavailable as e:
+        raise click.ClickException(str(e))
+    except ValueError as e:
+        raise click.BadParameter(str(e), param_hint="--mode")
+    return mode
 
 
 def _field_regex_opt(default):
@@ -174,6 +192,7 @@ def cli() -> None:
 @cli.command(cls=ShapeCommand)
 @click.argument("input_file")
 @click.argument("output_file")
+@_codec_opt
 @_shape_opt
 @_dtype_opt
 @_order_opt
@@ -189,20 +208,23 @@ def cli() -> None:
     help="Ghost cell widths to strip before compression.",
 )
 @_json_opt
-def compress(input_file, output_file, shape, dtype, order, mode, param, ghost, as_json):
-    """Compress a raw binary field to .zfp + sidecar .meta.json."""
+def compress(input_file, output_file, codec, shape, dtype, order, mode, param, ghost, as_json):
+    """Compress a raw binary field to OUTPUT_FILE + sidecar OUTPUT_FILE.meta.json."""
+    mode = _resolve_mode(codec, mode)
     meta = compress_file(
         input_file, output_file,
-        shape=tuple(shape), dtype=dtype, mode=mode, param=param,
+        shape=tuple(shape), dtype=dtype, codec=codec, mode=mode, param=param,
         order=order, ghost=tuple(ghost),
     )
     if as_json:
-        click.echo(json.dumps(vars(meta) if not hasattr(meta, '__dataclass_fields__') else _meta_dict(meta), indent=2))
+        with open(metadata_path_for(output_file)) as f:
+            click.echo(f.read())
     else:
         click.echo(f"Compressed  -> {output_file}")
         click.echo(f"Metadata    -> {metadata_path_for(output_file)}")
         click.echo(f"Shape       : {meta.shape}")
-        click.echo(f"Mode/param  : {meta.zfp_mode} / {meta.zfp_param}")
+        click.echo(f"Codec       : {meta.codec} {meta.codec_version}")
+        click.echo(f"Mode/param  : {meta.mode} / {meta.param}")
 
 
 # ---------------------------------------------------------------------------
@@ -216,7 +238,7 @@ def compress(input_file, output_file, shape, dtype, order, mode, param, ghost, a
 @click.option("--meta", "meta_path", default=None, help="Path to .meta.json (default: auto-detect).")
 @click.option("--restore-ghost", is_flag=True, default=False, help="Re-pad ghost cells after decompression.")
 def decompress(input_file, output_file, meta_path, restore_ghost):
-    """Decompress a .zfp file back to raw binary."""
+    """Decompress a compressed file back to raw binary (codec from the sidecar)."""
     meta = FieldMetadata.from_json(meta_path) if meta_path else None
     decompress_file(input_file, output_file, meta=meta, restore_ghost=restore_ghost)
     click.echo(f"Decompressed -> {output_file}")
@@ -229,6 +251,7 @@ def decompress(input_file, output_file, meta_path, restore_ghost):
 
 @cli.command(cls=ShapeCommand)
 @click.argument("raw_file")
+@_codec_opt
 @_shape_opt
 @_dtype_opt
 @_order_opt
@@ -238,14 +261,16 @@ def decompress(input_file, output_file, meta_path, restore_ghost):
 @click.option("--check-spectrum", is_flag=True, default=False)
 @click.option("--dx", nargs=3, type=float, default=None, metavar="DX DY DZ", help="Grid spacing (required with --check-spectrum).")
 @_json_opt
-def verify(raw_file, shape, dtype, order, mode, param, threshold, check_spectrum, dx, as_json):
+def verify(raw_file, codec, shape, dtype, order, mode, param, threshold, check_spectrum, dx, as_json):
     """Round-trip compress/decompress and report error metrics."""
     from .verify import verify_roundtrip
 
+    mode = _resolve_mode(codec, mode)
     result = verify_roundtrip(
         raw_file,
         shape=tuple(shape),
         dtype=dtype,
+        codec=codec,
         mode=mode,
         param=param,
         max_abs_error_threshold=threshold,
@@ -273,6 +298,7 @@ def verify(raw_file, shape, dtype, order, mode, param, threshold, check_spectrum
 
 @cli.command(cls=ShapeCommand)
 @click.argument("raw_file")
+@_codec_opt
 @_shape_opt
 @_dtype_opt
 @_order_opt
@@ -280,13 +306,14 @@ def verify(raw_file, shape, dtype, order, mode, param, threshold, check_spectrum
 @click.option("--values", multiple=True, type=float, required=True, metavar="VAL", help="Param values to sweep (repeat flag).")
 @click.option("--out", "out_path", required=True, help="Output CSV path.")
 @_json_opt
-def sweep(raw_file, shape, dtype, order, mode, values, out_path, as_json):
+def sweep(raw_file, codec, shape, dtype, order, mode, values, out_path, as_json):
     """Sweep compression params and export error/ratio curve to CSV."""
     from .io import read_raw_binary
     from .sweep import sweep_params, sweep_to_csv
 
+    mode = _resolve_mode(codec, mode)
     array = read_raw_binary(raw_file, tuple(shape), dtype, order)
-    results = sweep_params(array, mode, list(values))
+    results = sweep_params(array, codec, mode, list(values))
     sweep_to_csv(results, out_path)
 
     if as_json:
@@ -370,6 +397,7 @@ def _echo_summary(res):
 @cli.command("batch-compress", cls=ShapeCommand)
 @click.argument("input_dir")
 @click.argument("output_dir", required=False)
+@_codec_opt
 @_shape_opt
 @_dtype_opt
 @_order_opt
@@ -383,27 +411,29 @@ def _echo_summary(res):
 @click.option("--manifest", "manifest_path", default=None, help="Manifest CSV to append to (default: OUTPUT_DIR/manifest.csv).")
 @click.option("--compute-error", is_flag=True, default=False, help="Compute max_abs_error per file (slower).")
 @click.option("--ghost", nargs=3, type=int, default=(0, 0, 0), show_default=True, metavar="GX GY GZ", help="Ghost cell widths to strip before compression.")
-def batch_compress(input_dir, output_dir, shape, dtype, order, mode, param, pattern, field_regex,
+def batch_compress(input_dir, output_dir, codec, shape, dtype, order, mode, param, pattern, field_regex,
                    limit, dry_run, workers, manifest_path, compute_error, ghost):
     """Compress the field files in INPUT_DIR matching --pattern and --field-regex.
 
-    OUTPUT_DIR defaults to INPUT_DIR/zfp-compressed. Only the first --limit files
-    (default 3) are compressed; pass --limit all for every file. Each run writes
-    OUTPUT_DIR/zfp_run_<timestamp>.txt and appends to the manifest. A failing
+    OUTPUT_DIR defaults to INPUT_DIR/<codec>-compressed. Only the first --limit
+    files (default 3) are compressed; pass --limit all for every file. Each run
+    writes OUTPUT_DIR/run_<timestamp>.txt and appends to the manifest. A failing
     file is recorded and the run continues; the exit code is 1 if any failed.
     """
     from .batch import batch_compress as _batch_compress
+    from .batch import default_compress_dir
     from .io import expected_nbytes
 
+    mode = _resolve_mode(codec, mode)
     sel = _select(input_dir, pattern, field_regex, limit)
-    out_dir = output_dir or os.path.join(input_dir, "zfp-compressed")
+    out_dir = output_dir or default_compress_dir(input_dir, codec)
 
     def header():
         click.echo(f"input dir   : {input_dir}")
         click.echo(f"pattern     : {pattern}   field regex: {field_regex or 'none'}")
         click.echo(f"limit       : {sel.limit_str(limit)}")
         click.echo(f"shape       : {' '.join(map(str, shape))}   dtype: {dtype}   order: {order}")
-        click.echo(f"zfp         : {mode} / {param}")
+        click.echo(f"codec       : {codec} {mode} / {param}")
 
     if dry_run:
         click.echo("dry run: nothing will be compressed or written")
@@ -416,8 +446,8 @@ def batch_compress(input_dir, output_dir, shape, dtype, order, mode, param, patt
             size = os.path.getsize(p)
             if size != expected:
                 remarks.append(f"size {size:,} bytes != {expected:,} for this shape/dtype -- would fail")
-            if os.path.exists(os.path.join(out_dir, os.path.basename(p) + ".zfp")):
-                remarks.append("existing .zfp would be overwritten")
+            if os.path.exists(os.path.join(out_dir, os.path.basename(p) + extension(codec))):
+                remarks.append(f"existing {extension(codec)} would be overwritten")
             notes[p] = "; ".join(remarks)
         _echo_selection_lists(sel, limit, notes)
         return
@@ -429,7 +459,7 @@ def batch_compress(input_dir, output_dir, shape, dtype, order, mode, param, patt
     try:
         res = _batch_compress(
             input_dir, out_dir,
-            shape=tuple(shape), dtype=dtype, mode=mode, param=param,
+            shape=tuple(shape), dtype=dtype, codec=codec, mode=mode, param=param,
             pattern=pattern, n_workers=workers, manifest_path=manifest_path,
             compute_error=compute_error, order=order, ghost=tuple(ghost),
             field_regex=field_regex, limit=limit, selection=sel, progress=_compress_progress,
@@ -449,27 +479,31 @@ def batch_compress(input_dir, output_dir, shape, dtype, order, mode, param, patt
 @cli.command("batch-decompress")
 @click.argument("input_dir")
 @click.argument("output_dir", required=False)
-@click.option("--pattern", default=DEFAULT_DECOMPRESS_PATTERN, show_default=True, help="File name glob inside INPUT_DIR.")
-@_field_regex_opt(DEFAULT_ZFP_REGEX)
+@click.option("--pattern", default=None,
+              help=f"File name glob inside INPUT_DIR [default: {' '.join(DEFAULT_DECOMPRESS_PATTERNS)}].")
+@_field_regex_opt(DEFAULT_COMPRESSED_REGEX)
 @_limit_opt
 @_dry_run_opt
 @_workers_opt
 def batch_decompress(input_dir, output_dir, pattern, field_regex, limit, dry_run, workers):
-    """Decompress the .zfp files in INPUT_DIR matching --pattern and --field-regex.
+    """Decompress the compressed files in INPUT_DIR matching --pattern and --field-regex.
 
-    OUTPUT_DIR defaults to INPUT_DIR/zfp-decompressed. Only the first --limit files
+    Each file's codec is read from its sidecar, so a directory may mix codecs.
+    OUTPUT_DIR defaults to INPUT_DIR/decompressed. Only the first --limit files
     (default 3) are decompressed; pass --limit all for every file. A file whose
     output would overwrite its original raw source is refused. Each run writes
-    OUTPUT_DIR/zfp_run_<timestamp>.txt; the exit code is 1 if any file failed.
+    OUTPUT_DIR/run_<timestamp>.txt; the exit code is 1 if any file failed.
     """
     from .batch import batch_decompress as _batch_decompress
+    from .batch import decompressed_path, default_decompress_dir, patterns_str
 
+    pattern = pattern or DEFAULT_DECOMPRESS_PATTERNS
     sel = _select(input_dir, pattern, field_regex, limit)
-    out_dir = output_dir or os.path.join(input_dir, "zfp-decompressed")
+    out_dir = output_dir or default_decompress_dir(input_dir)
 
     def header():
         click.echo(f"input dir   : {input_dir}")
-        click.echo(f"pattern     : {pattern}   field regex: {field_regex or 'none'}")
+        click.echo(f"pattern     : {patterns_str(pattern)}   field regex: {field_regex or 'none'}")
         click.echo(f"limit       : {sel.limit_str(limit)}")
 
     if dry_run:
@@ -479,7 +513,7 @@ def batch_decompress(input_dir, output_dir, pattern, field_regex, limit, dry_run
         notes = {}
         for p in sel.files:
             remarks = []
-            out_path = os.path.join(out_dir, os.path.splitext(os.path.basename(p))[0])
+            out_path = decompressed_path(p, out_dir)
             meta_path = metadata_path_for(p)
             if not os.path.exists(meta_path):
                 remarks.append("no .meta.json sidecar -- would fail")
@@ -525,14 +559,10 @@ def info(compressed_file, as_json):
         click.echo(f"File       : {compressed_file}")
         click.echo(f"Shape      : {meta.shape}")
         click.echo(f"Dtype      : {meta.dtype}  order={meta.order}")
-        click.echo(f"Mode       : {meta.zfp_mode}  param={meta.zfp_param}")
+        click.echo(f"Codec      : {meta.codec} {meta.codec_version or ''}")
+        click.echo(f"Mode       : {meta.mode}  param={meta.param}")
         click.echo(f"Ghost cells: {meta.ghost_cells}")
         click.echo(f"Checksum   : {meta.source_checksum or 'n/a'}")
         click.echo(f"Source     : {meta.source_path or 'n/a'}")
         if meta.notes:
             click.echo(f"Notes      : {meta.notes}")
-
-
-def _meta_dict(meta):
-    import dataclasses
-    return dataclasses.asdict(meta)

@@ -2,6 +2,8 @@ import glob
 import json
 import os
 
+from importlib.metadata import version
+
 import numpy as np
 import pytest
 from click.testing import CliRunner
@@ -42,7 +44,7 @@ def _invoke(*args):
 
 
 def _log(out_dir):
-    logs = sorted(glob.glob(os.path.join(out_dir, "zfp_run_*.txt")))
+    logs = sorted(glob.glob(os.path.join(out_dir, "run_*.txt")))
     assert logs, "no run log written"
     with open(logs[-1]) as f:
         return f.read()
@@ -96,7 +98,7 @@ def test_select_missing_dir(tmp_path):
 
 def test_batch_compress_keeps_going_and_records(data_dir, tmp_path):
     out = str(tmp_path / "out")
-    res = batch_compress(data_dir, out, SHAPE, "float32", "fixed_accuracy", 1e-3, compute_error=True)
+    res = batch_compress(data_dir, out, SHAPE, "float32", "zfp", "fixed_accuracy", 1e-3, compute_error=True)
 
     assert res.failed == ["vey_fld_0000.bin"]
     assert len(res.results) == 6
@@ -115,11 +117,15 @@ def test_batch_compress_keeps_going_and_records(data_dir, tmp_path):
     assert [e.status for e in m.entries] == ["ok"] * 5 + ["failed"]
     assert m.entries[-1].compression_ratio is None and "values" in m.entries[-1].error
     assert all(e.max_abs_error <= 1e-3 for e in m.entries[:5])
-    assert {e.run_id for e in m.entries} == {os.path.basename(res.log_path)[8:-4]}
+    assert {e.run_id for e in m.entries} == {os.path.basename(res.log_path)[4:-4]}
+    assert {(e.codec, e.mode, e.param) for e in m.entries} == {("zfp", "fixed_accuracy", 1e-3)}
+    assert {e.codec_version for e in m.entries} == {version("zfpy")}
+    assert "codec:            zfp" in log
+    assert f"zfp {version('zfpy')}" in log
 
 
 def test_batch_compress_default_output_dir_and_complete_status(data_dir):
-    res = batch_compress(data_dir, None, SHAPE, "float32", "fixed_accuracy", 1e-3, limit=2)
+    res = batch_compress(data_dir, None, SHAPE, "float32", "zfp", "fixed_accuracy", 1e-3, limit=2)
     assert res.output_dir == os.path.join(data_dir, "zfp-compressed")
     assert res.failed == []
     assert _log(res.output_dir).rstrip().endswith("status:           complete")
@@ -127,8 +133,8 @@ def test_batch_compress_default_output_dir_and_complete_status(data_dir):
 
 def test_manifest_appends_across_runs(data_dir, tmp_path):
     out = str(tmp_path / "out")
-    r1 = batch_compress(data_dir, out, SHAPE, "float32", "fixed_accuracy", 1e-3, limit=2)
-    r2 = batch_compress(data_dir, out, SHAPE, "float32", "fixed_accuracy", 1e-3, limit=3)
+    r1 = batch_compress(data_dir, out, SHAPE, "float32", "zfp", "fixed_accuracy", 1e-3, limit=2)
+    r2 = batch_compress(data_dir, out, SHAPE, "float32", "zfp", "fixed_accuracy", 1e-3, limit=3)
     assert r1.log_path != r2.log_path
     m = Manifest.load(os.path.join(out, "manifest.csv"))
     assert len(m.entries) == 5
@@ -139,26 +145,21 @@ def test_old_manifest_header_is_refused_before_writing(data_dir, tmp_path):
     out = tmp_path / "out"
     out.mkdir()
     old = out / "manifest.csv"
-    old.write_text("source_file,compressed_file\na,b\n")
-    with pytest.raises(ValueError, match="different column layout"):
-        batch_compress(data_dir, str(out), SHAPE, "float32", "fixed_accuracy", 1e-3)
-    assert os.listdir(out) == ["manifest.csv"]
-    assert old.read_text() == "source_file,compressed_file\na,b\n"
-
-
-def test_old_manifest_without_new_columns_loads(tmp_path):
-    p = tmp_path / "m.csv"
-    p.write_text(
-        "source_file,compressed_file,metadata_file,zfp_mode,zfp_param,compression_ratio,max_abs_error,timestamp\n"
-        "a.bin,a.bin.zfp,a.bin.zfp.meta.json,fixed_accuracy,0.001,3.0,,2026-01-01\n"
+    old_text = (
+        "source_file,compressed_file,metadata_file,zfp_mode,zfp_param,compression_ratio,"
+        "max_abs_error,timestamp,status,error,run_id\n"
+        "a.bin,a.bin.zfp,a.bin.zfp.meta.json,fixed_accuracy,0.001,3.0,,2026-01-01,ok,,x\n"
     )
-    e = Manifest.load(str(p)).entries[0]
-    assert e.status == "ok" and e.max_abs_error is None and e.run_id is None
+    old.write_text(old_text)
+    with pytest.raises(ValueError, match="different column layout"):
+        batch_compress(data_dir, str(out), SHAPE, "float32", "zfp", "fixed_accuracy", 1e-3)
+    assert os.listdir(out) == ["manifest.csv"]
+    assert old.read_text() == old_text
 
 
 def test_batch_compress_workers(data_dir, tmp_path):
     out = str(tmp_path / "out")
-    res = batch_compress(data_dir, out, SHAPE, "float32", "fixed_accuracy", 1e-3, n_workers=2)
+    res = batch_compress(data_dir, out, SHAPE, "float32", "zfp", "fixed_accuracy", 1e-3, n_workers=2)
     # results come back in input order even with a pool
     assert _names(r["source_file"] for r in res.results) == _names(res.selection.files)
     assert res.failed == ["vey_fld_0000.bin"]
@@ -171,10 +172,11 @@ def test_batch_compress_workers(data_dir, tmp_path):
 
 def test_batch_decompress_roundtrip(data_dir, tmp_path):
     out = str(tmp_path / "out")
-    batch_compress(data_dir, out, SHAPE, "float32", "fixed_accuracy", 1e-4, limit=2)
+    batch_compress(data_dir, out, SHAPE, "float32", "zfp", "fixed_accuracy", 1e-4, limit=2)
     res = batch_decompress(out)
-    assert res.output_dir == os.path.join(out, "zfp-decompressed")
+    assert res.output_dir == os.path.join(out, "decompressed")
     assert res.failed == []
+    assert res.selection.skipped == []  # sidecars and manifest are not even glob matches
     for name in ["vex_fld_0000.bin", "vex_fld_0001.bin"]:
         orig = np.fromfile(os.path.join(data_dir, name), np.float32)
         rec = np.fromfile(os.path.join(res.output_dir, name), np.float32)
@@ -183,7 +185,7 @@ def test_batch_decompress_roundtrip(data_dir, tmp_path):
 
 def test_batch_decompress_refuses_to_overwrite_source(data_dir, tmp_path):
     out = str(tmp_path / "out")
-    batch_compress(data_dir, out, SHAPE, "float32", "fixed_accuracy", 1e-3, limit=1)
+    batch_compress(data_dir, out, SHAPE, "float32", "zfp", "fixed_accuracy", 1e-3, limit=1)
     src = os.path.join(data_dir, "vex_fld_0000.bin")
     before = open(src, "rb").read()
     res = batch_decompress(out, data_dir)
@@ -198,7 +200,7 @@ def test_batch_decompress_refuses_to_overwrite_source(data_dir, tmp_path):
 
 
 def _bc(data_dir, *extra):
-    return _invoke("batch-compress", data_dir, "--shape", 8, 8, 8, "--param", "1e-3", *extra)
+    return _invoke("batch-compress", data_dir, "--codec", "zfp", "--shape", 8, 8, 8, "--param", "1e-3", *extra)
 
 
 def test_cli_default_limit_is_3(data_dir):
@@ -245,7 +247,7 @@ def test_cli_dry_run_flags_existing_outputs(data_dir):
 
 
 def test_cli_field_regex_override(data_dir, tmp_path):
-    r = _invoke("batch-compress", data_dir, tmp_path / "o", "--shape", 4, "--param", "1e-3",
+    r = _invoke("batch-compress", data_dir, tmp_path / "o", "--codec", "zfp", "--shape", 4, "--param", "1e-3",
                 "--pattern", "*.bin", "--field-regex", r"^(grid|fld_u)\.bin$", "--limit", "all")
     assert r.exit_code == 0, r.output
     assert sorted(os.listdir(tmp_path / "o"))[:2] == ["fld_u.bin.zfp", "fld_u.bin.zfp.meta.json"]
@@ -259,9 +261,10 @@ def test_cli_batch_decompress_dry_run_and_run(data_dir, tmp_path):
     assert "output is the original source file -- would be refused" in r.output
     r = _invoke("batch-decompress", out)
     assert r.exit_code == 0, r.output
-    assert sorted(os.listdir(out / "zfp-decompressed"))[:2] == ["vex_fld_0000.bin", "vex_fld_0001.bin"]
+    assert sorted(f for f in os.listdir(out / "decompressed") if f.endswith(".bin")) == [
+        "vex_fld_0000.bin", "vex_fld_0001.bin"]
     zfp_size = os.path.getsize(out / "vex_fld_0000.bin.zfp")
-    raw_size = os.path.getsize(out / "zfp-decompressed" / "vex_fld_0000.bin")
+    raw_size = os.path.getsize(out / "decompressed" / "vex_fld_0000.bin")
     assert f"{zfp_size:,} -> {raw_size:,} bytes" in r.output
 
 
@@ -282,7 +285,7 @@ def test_cli_shape_forms(tmp_path, shape_args, n):
     np.zeros(n, np.float32).tofile(in_path)
     out = tmp_path / "f.bin.zfp"
     args = shape_args if shape_args[0].startswith("--") else ["--shape", *shape_args]
-    r = _invoke("compress", in_path, out, *args, "--param", "1e-3", "--json")
+    r = _invoke("compress", in_path, out, "--codec", "zfp", *args, "--param", "1e-3", "--json")
     assert r.exit_code == 0, r.output
     assert int(np.prod(json.loads(r.output)["shape"])) == n
 
@@ -290,7 +293,7 @@ def test_cli_shape_forms(tmp_path, shape_args, n):
 def test_cli_shape_before_positionals(tmp_path):
     in_path = tmp_path / "f.bin"
     _field(in_path)
-    r = _invoke("compress", "--shape", 8, 8, 8, "--param", "1e-3", in_path, tmp_path / "o.zfp")
+    r = _invoke("compress", "--codec", "zfp", "--shape", 8, 8, 8, "--param", "1e-3", in_path, tmp_path / "o.zfp")
     assert r.exit_code == 0, r.output
     assert (tmp_path / "o.zfp").exists()
 
@@ -299,6 +302,24 @@ def test_cli_shape_before_positionals(tmp_path):
 def test_cli_shape_rejects_bad(tmp_path, shape_args):
     in_path = tmp_path / "f.bin"
     _field(in_path)
-    r = _invoke("compress", in_path, tmp_path / "o.zfp", "--shape", *shape_args, "--param", "1e-3")
+    r = _invoke("compress", in_path, tmp_path / "o.zfp", "--codec", "zfp", "--shape", *shape_args, "--param", "1e-3")
     assert r.exit_code == 2
     assert not (tmp_path / "o.zfp").exists()
+
+
+# ---------------------------------------------------------------------------
+# --codec / --mode
+# ---------------------------------------------------------------------------
+
+
+def test_cli_codec_is_required(data_dir):
+    r = _invoke("batch-compress", data_dir, "--shape", 8, 8, 8, "--param", "1e-3")
+    assert r.exit_code == 2
+    assert "--codec" in r.output
+
+
+def test_cli_mode_must_belong_to_codec(data_dir):
+    r = _bc(data_dir, "--mode", "abs")
+    assert r.exit_code == 2
+    assert "fixed_accuracy" in r.output
+    assert not os.path.exists(os.path.join(data_dir, "zfp-compressed"))

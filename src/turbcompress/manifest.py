@@ -13,14 +13,16 @@ class ManifestEntry:
     source_file: str
     compressed_file: str
     metadata_file: str
-    zfp_mode: str
-    zfp_param: float
+    codec: str
+    codec_version: Optional[str]
+    mode: str
+    param: float
     compression_ratio: Optional[float]
     max_abs_error: Optional[float]
     timestamp: str
     status: str = "ok"            # "ok" or "failed"
     error: Optional[str] = None   # failure message when status == "failed"
-    run_id: Optional[str] = None  # links the row to OUT_DIR/zfp_run_<run_id>.txt
+    run_id: Optional[str] = None  # links the row to OUT_DIR/run_<run_id>.txt
 
     @staticmethod
     def now_utc() -> str:
@@ -95,15 +97,16 @@ class Manifest:
                         source_file=row["source_file"],
                         compressed_file=row["compressed_file"],
                         metadata_file=row["metadata_file"],
-                        zfp_mode=row["zfp_mode"],
-                        zfp_param=float(row["zfp_param"]),
+                        codec=row["codec"],
+                        codec_version=_opt_str(row["codec_version"]),
+                        mode=row["mode"],
+                        param=float(row["param"]),
                         compression_ratio=_opt_float(row["compression_ratio"]),
                         max_abs_error=_opt_float(row["max_abs_error"]),
                         timestamp=row["timestamp"],
-                        # older manifests have no status/error/run_id columns
-                        status=row.get("status") or "ok",
-                        error=_opt_str(row.get("error")),
-                        run_id=_opt_str(row.get("run_id")),
+                        status=row["status"],
+                        error=_opt_str(row["error"]),
+                        run_id=_opt_str(row["run_id"]),
                     )
                 )
         return m

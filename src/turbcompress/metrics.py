@@ -13,7 +13,7 @@ def basic_error_stats(
     original: np.ndarray,
     decompressed: np.ndarray,
 ) -> dict:
-    diff = original - decompressed
+    diff = original.astype(np.float64) - decompressed.astype(np.float64)
     abs_diff = np.abs(diff)
     abs_orig = np.abs(original)
 
@@ -21,11 +21,23 @@ def basic_error_stats(
     with np.errstate(invalid="ignore", divide="ignore"):
         rel = np.where(abs_orig > 0, abs_diff / abs_orig, 0.0)
 
+    value_range = float(original.max()) - float(original.min())
+    rms = float(np.sqrt(np.mean(diff**2)))
+    max_abs = float(abs_diff.max())
+    if rms == 0:
+        psnr = float("inf")
+    elif value_range == 0:
+        psnr = float("nan")
+    else:
+        psnr = float(20 * np.log10(value_range / rms))
     return {
-        "max_abs_error": float(abs_diff.max()),
-        "rms_error": float(np.sqrt(np.mean(diff**2))),
+        "max_abs_error": max_abs,
+        "rms_error": rms,
         "mean_abs_error": float(abs_diff.mean()),
         "max_rel_error": float(rel.max()),
+        "value_range": value_range,
+        "max_abs_error_over_range": max_abs / value_range if value_range > 0 else float("nan"),
+        "psnr_db": psnr,
     }
 
 

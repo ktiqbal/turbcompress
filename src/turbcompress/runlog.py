@@ -11,9 +11,11 @@ from typing import Optional
 
 import numpy as np
 
+from .codecs import get_codec
+
 
 class RunLog:
-    """Human-readable record of one batch run: OUT_DIR/zfp_run_<YYYYmmdd-HHMMSS>.txt.
+    """Human-readable record of one batch run: OUT_DIR/run_<YYYYmmdd-HHMMSS>.txt.
 
     Lines are appended (and flushed) as the run progresses: settings first, then
     one row per file as it finishes, then a summary ending in a "status:" line.
@@ -29,7 +31,7 @@ class RunLog:
         n = 1
         while True:
             self.run_id = stamp if n == 1 else f"{stamp}_{n}"
-            self.path = os.path.join(out_dir, f"zfp_run_{self.run_id}.txt")
+            self.path = os.path.join(out_dir, f"run_{self.run_id}.txt")
             try:
                 open(self.path, "x").close()
                 break
@@ -40,8 +42,9 @@ class RunLog:
         with open(self.path, "a") as f:
             f.write(line + "\n")
 
-    def header(self, settings: dict) -> None:
-        self._write(f"# zfp {self.operation} run settings")
+    def header(self, settings: dict, codecs: list[str]) -> None:
+        """codecs: names of the codecs this run uses, whose versions are recorded."""
+        self._write(f"# turbcompress {self.operation} run settings")
         fields = {
             "operation": self.operation,
             "start": self.start.isoformat(timespec="seconds"),
@@ -51,7 +54,8 @@ class RunLog:
             "cwd": os.getcwd(),
             "versions": (
                 f"python {sys.version.split()[0]}, numpy {np.__version__}, "
-                f"zfpy {version('zfpy')}, turbcompress {version('turbcompress')}"
+                f"turbcompress {version('turbcompress')}"
+                + "".join(f", {c} {get_codec(c).version()}" for c in codecs)
             ),
             **settings,
         }

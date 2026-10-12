@@ -5,21 +5,32 @@ import os
 import re
 from dataclasses import dataclass, field
 from multiprocessing import Pool
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence, Union
 
-from .compress import compress_file, decompress_file
+from .codecs import CodecUnavailable, codec_names, extension, get_codec
 from .manifest import Manifest, ManifestEntry
-from .metadata import FieldMetadata, ZfpMode, metadata_path_for
+from .metadata import FieldMetadata, metadata_path_for
+from .pipeline import compress_file, decompress_bytes, decompress_file, read_field
 from .runlog import RunLog
 
 # Names a file must have to be processed (applied after the glob --pattern), so
 # solver files that are not fields (grid.bin, restart fld_u.bin, ...) are never
 # compressed by a broad pattern.
 DEFAULT_FIELD_REGEX = r"^[A-Za-z0-9]+_fld_[0-9]+\.bin$"
-DEFAULT_ZFP_REGEX = r"^[A-Za-z0-9]+_fld_[0-9]+\.bin\.zfp$"
+DEFAULT_COMPRESSED_REGEX = (
+    r"^[A-Za-z0-9]+_fld_[0-9]+\.bin("
+    + "|".join(re.escape(extension(c)) for c in codec_names())
+    + ")$"
+)
 
 DEFAULT_COMPRESS_PATTERN = "*_fld_*.bin"
-DEFAULT_DECOMPRESS_PATTERN = "*.zfp"
+DEFAULT_DECOMPRESS_PATTERNS = tuple(f"*{extension(c)}" for c in codec_names())
+
+Patterns = Union[str, Sequence[str]]
+
+
+def patterns_str(pattern: Patterns) -> str:
+    return pattern if isinstance(pattern, str) else " ".join(pattern)
 
 
 # ---------------------------------------------------------------------------
@@ -41,22 +52,27 @@ class Selection:
 
 def select_files(
     input_dir: str,
-    pattern: str,
+    pattern: Patterns,
     field_regex: Optional[str] = DEFAULT_FIELD_REGEX,
     limit: Optional[int] = None,
 ) -> Selection:
-    """Glob input_dir/pattern, keep regular files whose name matches field_regex
-    (None = keep all), then the first `limit` of them in name order (None = all)."""
+    """Glob input_dir/pattern (one glob or several), keep regular files whose name
+    matches field_regex (None = keep all), then the first `limit` of them in name
+    order (None = all)."""
+    patterns = [pattern] if isinstance(pattern, str) else list(pattern)
     if not os.path.isdir(input_dir):
         raise FileNotFoundError(f"input directory does not exist: {input_dir}")
-    if "/" in pattern:
-        raise ValueError(f"pattern must be a file name glob, not a path: {pattern}")
+    for p in patterns:
+        if "/" in p:
+            raise ValueError(f"pattern must be a file name glob, not a path: {p}")
     if limit is not None and limit < 1:
         raise ValueError(f"limit must be a positive integer or None, got {limit}")
 
-    matched = sorted(glob.glob(os.path.join(glob.escape(input_dir), pattern)))
+    matched = sorted({
+        m for p in patterns for m in glob.glob(os.path.join(glob.escape(input_dir), p))
+    })
     if not matched:
-        raise FileNotFoundError(f"No files matching {pattern!r} in {input_dir!r}")
+        raise FileNotFoundError(f"No files matching {patterns_str(pattern)!r} in {input_dir!r}")
 
     regex = re.compile(field_regex) if field_regex else None
     files, skipped = [], []
@@ -68,7 +84,7 @@ def select_files(
             skipped.append(name)
     if not files:
         raise FileNotFoundError(
-            f"No files matching {pattern!r} in {input_dir!r} also match "
+            f"No files matching {patterns_str(pattern)!r} in {input_dir!r} also match "
             f"--field-regex {field_regex!r}"
         )
 
@@ -79,13 +95,37 @@ def select_files(
     return Selection(files=files, skipped=skipped, limited=limited, n_fields=n_fields)
 
 
+def default_compress_dir(input_dir: str, codec: str) -> str:
+    return os.path.join(input_dir, f"{codec}-compressed")
+
+
+def default_decompress_dir(input_dir: str) -> str:
+    return os.path.join(input_dir, "decompressed")
+
+
+def decompressed_path(compressed_path: str, output_dir: str) -> str:
+    """foo.bin.zfp -> output_dir/foo.bin"""
+    return os.path.join(output_dir, os.path.splitext(os.path.basename(compressed_path))[0])
+
+
+def _installed_codecs() -> list[str]:
+    names = []
+    for c in codec_names():
+        try:
+            get_codec(c)
+            names.append(c)
+        except CodecUnavailable:
+            pass
+    return names
+
+
 # ---------------------------------------------------------------------------
 # per-file workers (top level so multiprocessing can pickle them)
 # ---------------------------------------------------------------------------
 
 
 def _compress_one(args: tuple) -> dict:
-    (in_path, out_path, shape, dtype, mode, param, order, ghost, compute_error) = args
+    (in_path, out_path, shape, dtype, codec, mode, param, order, ghost, compute_error) = args
     result = {
         "source_file": in_path,
         "compressed_file": out_path,
@@ -99,21 +139,15 @@ def _compress_one(args: tuple) -> dict:
     }
     # keep going past a bad file; the caller records the failure
     try:
-        meta = compress_file(in_path, out_path, shape, dtype, mode, param, order, ghost)
+        meta = compress_file(in_path, out_path, shape, dtype, codec, mode, param, order, ghost)
         result["original_bytes"] = os.path.getsize(in_path)
         result["compressed_bytes"] = os.path.getsize(out_path)
         result["compression_ratio"] = result["original_bytes"] / result["compressed_bytes"]
         if compute_error:
             import numpy as np
-            from .compress import decompress_array
-            from .io import read_raw_binary, strip_ghost_cells
-            orig = read_raw_binary(in_path, shape, dtype, order)
+            orig = read_field(in_path, shape, dtype, order, ghost)
             with open(out_path, "rb") as f:
-                data = f.read()
-            dec = decompress_array(data, meta.shape, dtype)
-            if any(g > 0 for g in ghost):
-                g = tuple(ghost[i] if i < len(ghost) else 0 for i in range(orig.ndim))
-                orig = strip_ghost_cells(orig, g)
+                dec = decompress_bytes(f.read(), meta)
             result["max_abs_error"] = float(np.abs(orig - dec).max())
     except Exception as e:
         result["status"] = "failed"
@@ -133,7 +167,7 @@ def _decompress_one(args: tuple) -> dict:
     }
     try:
         meta = FieldMetadata.from_json(metadata_path_for(in_path))
-        # never overwrite the raw file this .zfp was made from
+        # never overwrite the raw file this was compressed from
         src = meta.source_path
         if src and (
             os.path.abspath(out_path) == os.path.abspath(src)
@@ -193,7 +227,8 @@ def batch_compress(
     output_dir: Optional[str],
     shape: tuple[int, ...],
     dtype: str,
-    mode: ZfpMode,
+    codec: str,
+    mode: str,
     param: float,
     pattern: str = DEFAULT_COMPRESS_PATTERN,
     n_workers: int = 1,
@@ -208,15 +243,16 @@ def batch_compress(
 ) -> BatchResult:
     """Compress the selected files in input_dir, continuing past failed files.
 
-    output_dir defaults to <input_dir>/zfp-compressed and manifest_path to
+    output_dir defaults to <input_dir>/<codec>-compressed and manifest_path to
     <output_dir>/manifest.csv (appended to, one row per file as it finishes).
-    Each run also writes <output_dir>/zfp_run_<timestamp>.txt (see RunLog).
+    Each run also writes <output_dir>/run_<timestamp>.txt (see RunLog).
     `progress`, if given, is called with each per-file result dict.
     """
+    codec_version = get_codec(codec).version()  # fails early if not installed
     if selection is None:
         selection = select_files(input_dir, pattern, field_regex, limit)
     if output_dir is None:
-        output_dir = os.path.join(input_dir, "zfp-compressed")
+        output_dir = default_compress_dir(input_dir, codec)
     if manifest_path is None:
         manifest_path = os.path.join(output_dir, "manifest.csv")
     # fail before writing anything if the manifest can't be appended to
@@ -231,8 +267,9 @@ def batch_compress(
         "field_regex": field_regex or "none",
         "skipped": " ".join(selection.skipped) or "none",
         "limit": selection.limit_str(limit),
-        "zfp_mode": mode,
-        "zfp_param": param,
+        "codec": codec,
+        "mode": mode,
+        "param": param,
         "dtype": dtype,
         "shape": " ".join(map(str, shape)),
         "order": order,
@@ -241,11 +278,11 @@ def batch_compress(
         "compute_error": compute_error,
         "manifest": os.path.abspath(manifest_path),
         "n_files": len(selection.files),
-    })
+    }, codecs=[codec])
 
     job_args = [
-        (p, os.path.join(output_dir, os.path.basename(p) + ".zfp"),
-         shape, dtype, mode, param, order, ghost, compute_error)
+        (p, os.path.join(output_dir, os.path.basename(p) + extension(codec)),
+         shape, dtype, codec, mode, param, order, ghost, compute_error)
         for p in selection.files
     ]
     out = BatchResult(selection, output_dir, log.path, manifest_path)
@@ -257,8 +294,10 @@ def batch_compress(
             source_file=os.path.abspath(r["source_file"]),
             compressed_file=os.path.abspath(r["compressed_file"]),
             metadata_file=os.path.abspath(r["metadata_file"]),
-            zfp_mode=mode,
-            zfp_param=param,
+            codec=codec,
+            codec_version=codec_version,
+            mode=mode,
+            param=param,
             compression_ratio=r["compression_ratio"],
             max_abs_error=r["max_abs_error"],
             timestamp=ManifestEntry.now_utc(),
@@ -275,43 +314,40 @@ def batch_compress(
 def batch_decompress(
     input_dir: str,
     output_dir: Optional[str] = None,
-    pattern: str = DEFAULT_DECOMPRESS_PATTERN,
+    pattern: Patterns = DEFAULT_DECOMPRESS_PATTERNS,
     n_workers: int = 1,
-    field_regex: Optional[str] = DEFAULT_ZFP_REGEX,
+    field_regex: Optional[str] = DEFAULT_COMPRESSED_REGEX,
     limit: Optional[int] = None,
     selection: Optional[Selection] = None,
     progress: Optional[Callable[[dict], None]] = None,
 ) -> BatchResult:
-    """Decompress the selected .zfp files, continuing past failed files.
+    """Decompress the selected files, continuing past failed files.
 
-    output_dir defaults to <input_dir>/zfp-decompressed; output names drop the
-    .zfp extension. A file whose output would overwrite the original source
-    (sidecar source_path) is refused and recorded as failed.
-    Each run writes <output_dir>/zfp_run_<timestamp>.txt (see RunLog).
+    Each file's codec comes from its sidecar, so a directory may mix codecs.
+    output_dir defaults to <input_dir>/decompressed; output names drop the codec
+    extension. A file whose output would overwrite the original source (sidecar
+    source_path) is refused and recorded as failed.
+    Each run writes <output_dir>/run_<timestamp>.txt (see RunLog).
     """
     if selection is None:
         selection = select_files(input_dir, pattern, field_regex, limit)
     if output_dir is None:
-        output_dir = os.path.join(input_dir, "zfp-decompressed")
+        output_dir = default_decompress_dir(input_dir)
     os.makedirs(output_dir, exist_ok=True)
 
     log = RunLog(output_dir, "decompress")
     log.header({
         "input_dir": os.path.abspath(input_dir),
         "output_dir": os.path.abspath(output_dir),
-        "pattern": pattern,
+        "pattern": patterns_str(pattern),
         "field_regex": field_regex or "none",
         "skipped": " ".join(selection.skipped) or "none",
         "limit": selection.limit_str(limit),
         "workers": n_workers,
         "n_files": len(selection.files),
-    })
+    }, codecs=_installed_codecs())
 
-    # strip .zfp extension for output filename
-    job_args = [
-        (p, os.path.join(output_dir, os.path.splitext(os.path.basename(p))[0]))
-        for p in selection.files
-    ]
+    job_args = [(p, decompressed_path(p, output_dir)) for p in selection.files]
     out = BatchResult(selection, output_dir, log.path)
     for r in _run_jobs(_decompress_one, job_args, n_workers):
         out.results.append(r)

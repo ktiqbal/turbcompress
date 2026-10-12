@@ -2,21 +2,19 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, fields
 from typing import Literal, Optional
-
-ZfpMode = Literal["fixed_rate", "fixed_precision", "fixed_accuracy", "reversible"]
 
 
 @dataclass
 class FieldMetadata:
     shape: tuple[int, ...]
     dtype: str
+    codec: str
+    mode: str
+    param: float
+    codec_version: Optional[str] = None
     order: Literal["C", "F"] = "C"
-    zfp_mode: ZfpMode = "fixed_accuracy"
-    zfp_param: float | int = 1e-4
-    zfp_version: str = "1.0.1"
-    zfpy_version: str = "1.0.1"
     source_checksum: Optional[str] = None
     source_path: Optional[str] = None
     ghost_cells: tuple[int, int, int] = (0, 0, 0)
@@ -35,11 +33,18 @@ class FieldMetadata:
     def from_json(cls, path: str) -> "FieldMetadata":
         with open(path) as f:
             d = json.load(f)
+        unknown = set(d) - {f.name for f in fields(cls)}
+        if unknown or "codec" not in d:
+            raise ValueError(
+                f"{path} is not a turbcompress sidecar (probably written by the older "
+                f"zfp_toolbox/sz3_toolbox; unexpected keys: {', '.join(sorted(unknown)) or 'none'}); "
+                f"recompress the source file"
+            )
         d["shape"] = tuple(d["shape"])
         d["ghost_cells"] = tuple(d["ghost_cells"])
         return cls(**d)
 
 
 def metadata_path_for(compressed_path: str) -> str:
-    """Convention: foo.zfp -> foo.zfp.meta.json"""
+    """Convention: foo.bin.zfp -> foo.bin.zfp.meta.json"""
     return compressed_path + ".meta.json"

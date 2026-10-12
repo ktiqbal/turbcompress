@@ -4,25 +4,26 @@ import csv
 
 import numpy as np
 
-from .compress import compress_array, decompress_array
-from .metadata import ZfpMode
+from .codecs import get_codec
 from .metrics import basic_error_stats
+from .pipeline import roundtrip
 
 
 def sweep_params(
     array: np.ndarray,
-    mode: ZfpMode,
+    codec: str,
+    mode: str,
     param_values: list[float],
 ) -> list[dict]:
     original_bytes = array.nbytes
     results = []
     for param in param_values:
-        compressed = compress_array(array, mode, param)
-        decompressed = decompress_array(compressed, array.shape, str(array.dtype))
+        compressed, decompressed = roundtrip(array, codec, mode, param)
         stats = basic_error_stats(array, decompressed)
         comp_ratio = original_bytes / len(compressed)
         results.append(
             {
+                "codec": codec,
                 "mode": mode,
                 "param": param,
                 "compressed_bytes": len(compressed),
@@ -45,30 +46,23 @@ def sweep_to_csv(results: list[dict], out_path: str) -> None:
 
 def suggest_param_for_target_error(
     array: np.ndarray,
-    mode: ZfpMode,
+    codec: str,
+    mode: str,
     target_max_abs_error: float,
     search_range: tuple[float, float],
     max_iters: int = 30,
     tol: float = 1e-10,
 ) -> float:
-    """
-    Binary search over param to find the largest value (loosest setting)
-    that keeps max_abs_error <= target.
-
-    For fixed_accuracy: larger param = looser tolerance = smaller file.
-    For fixed_rate: larger param = more bits/value = smaller error.
-    For fixed_precision: larger param = more mantissa bits = smaller error.
-    """
+    """Binary search for the loosest param in search_range whose max_abs_error
+    is <= target. Whether looser means larger or smaller param comes from the
+    codec (e.g. zfp tolerance vs bits per value)."""
     lo, hi = float(search_range[0]), float(search_range[1])
 
     def error_at(p: float) -> float:
-        c = compress_array(array, mode, p)
-        d = decompress_array(c, array.shape, str(array.dtype))
+        _, d = roundtrip(array, codec, mode, p)
         return float(np.abs(array - d).max())
 
-    if mode == "fixed_accuracy":
-        # larger tolerance -> larger error; binary search for largest tolerance
-        # whose error is still <= target
+    if get_codec(codec).error_grows_with_param(mode):
         for _ in range(max_iters):
             mid = (lo + hi) / 2.0
             if abs(hi - lo) < tol:
@@ -79,8 +73,6 @@ def suggest_param_for_target_error(
                 hi = mid
         return lo
     else:
-        # fixed_rate / fixed_precision: larger param -> smaller error
-        # binary search for smallest param that achieves target
         for _ in range(max_iters):
             mid = (lo + hi) / 2.0
             if abs(hi - lo) < tol:

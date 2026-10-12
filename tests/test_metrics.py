@@ -27,6 +27,22 @@ def _taylor_green(n=16):
     return vel, dx
 
 
+def test_basic_error_stats_range_and_psnr():
+    orig = np.array([0.0, 1.0, 2.0, 4.0])
+    dec = orig + np.array([0.1, -0.1, 0.1, -0.1])
+    s = basic_error_stats(orig, dec)
+    assert s["value_range"] == 4.0
+    assert s["max_abs_error"] == pytest.approx(0.1)
+    assert s["max_abs_error_over_range"] == pytest.approx(0.025)
+    assert s["rms_error"] == pytest.approx(0.1)
+    assert s["psnr_db"] == pytest.approx(20 * np.log10(4.0 / 0.1))
+
+
+def test_basic_error_stats_lossless_psnr_is_inf():
+    orig = np.linspace(0, 1, 10)
+    assert basic_error_stats(orig, orig.copy())["psnr_db"] == float("inf")
+
+
 def test_basic_error_stats_identical():
     arr = np.ones((4, 4, 4))
     stats = basic_error_stats(arr, arr)
@@ -127,10 +143,11 @@ def test_spectrum_comparison_identical_zero_error():
 def test_spectrum_rel_error_ignores_roundoff_shells_after_compression():
     # Taylor-Green is zero-mean with energy in only a few shells; the rest
     # (including k=0) hold round-off, which must not dominate the relative error.
-    from turbcompress.compress import compress_array, decompress_array
+    from turbcompress.codecs import get_codec
 
+    zfp = get_codec("zfp")
     vel, dx = _taylor_green(n=16)
-    dec = decompress_array(compress_array(vel, "fixed_accuracy", 1e-6), vel.shape, "float64")
+    dec = zfp.decompress(zfp.compress(vel, "fixed_accuracy", 1e-6), vel.shape, "float64")
     report = spectrum_comparison_report(vel, dec, dx)
     assert report["spectrum_max_rel_error"] < 1e-3
     assert report["spectrum_mean_rel_error"] < 1e-3

@@ -24,7 +24,7 @@ def test_compress_and_info():
 
         result = runner.invoke(
             cli,
-            ["compress", in_path, out_path,
+            ["compress", in_path, out_path, "--codec", "zfp",
              "--shape", "8", "8", "8", "--dtype", "float64",
              "--mode", "fixed_accuracy", "--param", "1e-4"],
         )
@@ -34,6 +34,7 @@ def test_compress_and_info():
         result2 = runner.invoke(cli, ["info", out_path])
         assert result2.exit_code == 0
         assert "fixed_accuracy" in result2.output
+        assert "zfp" in result2.output
 
 
 def test_compress_decompress_roundtrip_cli():
@@ -46,7 +47,7 @@ def test_compress_decompress_roundtrip_cli():
 
         runner.invoke(
             cli,
-            ["compress", in_path, out_path,
+            ["compress", in_path, out_path, "--codec", "zfp",
              "--shape", "8", "8", "8", "--dtype", "float64",
              "--mode", "fixed_accuracy", "--param", "1e-6"],
         )
@@ -65,7 +66,7 @@ def test_verify_pass():
 
         result = runner.invoke(
             cli,
-            ["verify", in_path,
+            ["verify", in_path, "--codec", "zfp",
              "--shape", "8", "8", "8", "--dtype", "float64",
              "--mode", "fixed_accuracy", "--param", "1e-4",
              "--threshold", "1e-2"],
@@ -82,7 +83,7 @@ def test_verify_fail_exits_1():
 
         result = runner.invoke(
             cli,
-            ["verify", in_path,
+            ["verify", in_path, "--codec", "zfp",
              "--shape", "8", "8", "8", "--dtype", "float64",
              "--mode", "fixed_rate", "--param", "0.5",
              "--threshold", "1e-15"],
@@ -100,7 +101,7 @@ def test_sweep_writes_csv():
 
         result = runner.invoke(
             cli,
-            ["sweep", in_path,
+            ["sweep", in_path, "--codec", "zfp",
              "--shape", "8", "8", "8", "--dtype", "float64",
              "--mode", "fixed_accuracy",
              "--values", "1e-2", "--values", "1e-3", "--values", "1e-4",
@@ -122,7 +123,7 @@ def test_info_json_output():
 
         runner.invoke(
             cli,
-            ["compress", in_path, out_path,
+            ["compress", in_path, out_path, "--codec", "zfp",
              "--shape", "8", "8", "8", "--dtype", "float64",
              "--mode", "fixed_accuracy", "--param", "1e-4"],
         )
@@ -130,7 +131,7 @@ def test_info_json_output():
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["shape"] == [8, 8, 8]
-        assert data["zfp_mode"] == "fixed_accuracy"
+        assert (data["codec"], data["mode"]) == ("zfp", "fixed_accuracy")
 
 
 def _smooth_field(shape=(16, 8, 12)):
@@ -151,7 +152,7 @@ def test_order_f_matches_c_layout(command):
         arr.ravel(order="F").tofile(f_path)
 
         def compressed_bytes(path, order):
-            common = ["--shape", "16", "8", "12", "--dtype", "float64",
+            common = ["--codec", "zfp", "--shape", "16", "8", "12", "--dtype", "float64",
                       "--order", order, "--mode", "fixed_accuracy", "--json"]
             if command == "verify":
                 args = ["verify", path, *common, "--param", "1e-6", "--threshold", "1e-6"]
@@ -166,3 +167,24 @@ def test_order_f_matches_c_layout(command):
         c_bytes = compressed_bytes(c_path, "C")
         assert compressed_bytes(f_path, "F") == c_bytes
         assert compressed_bytes(f_path, "C") > c_bytes
+
+
+def test_compress_json_is_the_sidecar(tmp_path):
+    in_path = str(tmp_path / "field.bin")
+    out_path = str(tmp_path / "field.bin.zfp")
+    _write_field(in_path)
+    r = CliRunner().invoke(cli, ["compress", in_path, out_path, "--codec", "zfp",
+                                 "--shape", "8", "8", "8", "--dtype", "float64",
+                                 "--param", "1e-4", "--json"])
+    assert r.exit_code == 0, r.output
+    with open(out_path + ".meta.json") as f:
+        assert json.loads(r.output) == json.load(f)
+
+
+def test_mode_defaults_to_codec_default(tmp_path):
+    in_path = str(tmp_path / "field.bin")
+    _write_field(in_path)
+    r = CliRunner().invoke(cli, ["verify", in_path, "--codec", "zfp", "--shape", "8", "8", "8",
+                                 "--dtype", "float64", "--param", "1e-4", "--threshold", "1e-3", "--json"])
+    assert r.exit_code == 0, r.output
+    assert json.loads(r.output)["mode"] == "fixed_accuracy"

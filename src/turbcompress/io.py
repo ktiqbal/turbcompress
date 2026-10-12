@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-from typing import Generator
 
 import numpy as np
 
@@ -10,7 +9,7 @@ import numpy as np
 def read_raw_binary(
     path: str,
     shape: tuple[int, ...],
-    dtype: str = "float64",
+    dtype: str = "float32",
     order: str = "C",
 ) -> np.ndarray:
     arr = np.fromfile(path, dtype=np.dtype(dtype))
@@ -34,22 +33,6 @@ def atomic_write_bytes(path: str, data: bytes) -> None:
     with open(tmp, "wb") as f:
         f.write(data)
     os.replace(tmp, path)
-
-
-def read_raw_binary_chunked(
-    path: str,
-    shape: tuple[int, ...],
-    dtype: str,
-    order: str,
-    chunk_axis: int = 0,
-    chunk_size: int = 1,
-) -> Generator[np.ndarray, None, None]:
-    """Yield slices of size chunk_size along chunk_axis without loading the full array."""
-    full = read_raw_binary(path, shape, dtype, order)
-    n = shape[chunk_axis]
-    for start in range(0, n, chunk_size):
-        end = min(start + chunk_size, n)
-        yield np.take(full, range(start, end), axis=chunk_axis)
 
 
 def write_raw_binary(path: str, array: np.ndarray, order: str = "C") -> None:
