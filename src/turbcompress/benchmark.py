@@ -5,7 +5,7 @@
     dir = "${TURB_DATA}"        # env vars expanded; relative paths are relative to the config file
     shape = [512, 256, 360]
     dtype = "float32"           # default float32
-    order = "F"                 # default C
+    order = "C"                 # default F
     pattern = "*_fld_*.bin"     # or files = ["a.bin", ...]; field_regex and limit as in batch-compress
 
     [[run]]
@@ -142,7 +142,7 @@ def _dataset(d: dict, base: str, i: int) -> Dataset:
     dtype = d.get("dtype", "float32")
     if dtype not in ("float32", "float64"):
         raise ConfigError(f"{where}: dtype must be float32 or float64, got {dtype!r}")
-    order = d.get("order", "C")
+    order = d.get("order", "F")
     if order not in ("C", "F"):
         raise ConfigError(f"{where}: order must be C or F, got {order!r}")
 

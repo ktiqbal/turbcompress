@@ -20,7 +20,7 @@ A codec whose library is not installed only fails when it is used, with the `pip
 ## Data assumptions
 
 - Headerless raw binary, one field per file; you give `--shape` (1-4 ints), `--dtype` (default
-  `float32`) and `--order` (`C`, or `F` for Fortran output).
+  `float32`) and `--order` (`F` by default, or `C`).
 - Field files are named like `vex_fld_0037129.bin`. Batch commands and benchmarks only pick names
   matching `--field-regex` (default `^[A-Za-z0-9]+_fld_[0-9]+\.bin$`), so solver files such as
   `grid.bin` or `fld_u.bin` are never touched by a broad glob.
@@ -90,7 +90,7 @@ name = "dns"
 dir = "${TURB_DATA}"            # env vars expanded; relative paths are relative to this file
 shape = [512, 256, 360]
 dtype = "float32"               # default float32
-order = "F"                     # default C
+order = "C"                     # default F
 files = ["vex_fld_0037129.bin"] # or pattern / field_regex / limit, as in batch-compress
 
 [[run]]

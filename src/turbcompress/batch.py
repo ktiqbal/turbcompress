@@ -242,7 +242,7 @@ def batch_compress(
     n_workers: int = 1,
     manifest_path: Optional[str] = None,
     compute_error: bool = False,
-    order: str = "C",
+    order: str = "F",
     ghost: tuple[int, int, int] = (0, 0, 0),
     field_regex: Optional[str] = DEFAULT_FIELD_REGEX,
     limit: Optional[int] = None,

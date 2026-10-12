@@ -17,7 +17,7 @@ def verify_roundtrip(
     max_abs_error_threshold: float,
     check_spectrum: bool = False,
     dx: Optional[tuple[float, float, float]] = None,
-    order: str = "C",
+    order: str = "F",
 ) -> dict:
     original = read_raw_binary(raw_path, shape, dtype, order)
     compressed, decompressed = roundtrip(original, codec, mode, param)

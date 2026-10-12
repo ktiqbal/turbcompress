@@ -13,7 +13,7 @@ from .conftest import require
 
 def _write_field(path, shape=(8, 8, 8)):
     arr = np.random.default_rng(0).random(shape).astype(np.float64)
-    arr.tofile(path)
+    arr.ravel(order="F").tofile(path)
     return arr
 
 
@@ -56,7 +56,7 @@ def test_compress_decompress_roundtrip_cli():
         result = runner.invoke(cli, ["decompress", out_path, rec_path])
         assert result.exit_code == 0, result.output
 
-        rec = np.fromfile(rec_path, dtype=np.float64).reshape(8, 8, 8)
+        rec = np.fromfile(rec_path, dtype=np.float64).reshape(8, 8, 8, order="F")
         assert np.abs(arr - rec).max() < 1e-4
 
 
@@ -143,8 +143,8 @@ def _smooth_field(shape=(16, 8, 12)):
 
 @pytest.mark.parametrize("command", ["verify", "sweep"])
 def test_order_f_matches_c_layout(command, codec):
-    # The same field stored F-ordered and read with --order F must compress
-    # exactly as the C-ordered copy; reading it as C scrambles it.
+    # The same field stored F-ordered and read with --order F (the default) must
+    # compress exactly as the C-ordered copy; reading it as C scrambles it.
     arr = _smooth_field()
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -155,7 +155,7 @@ def test_order_f_matches_c_layout(command, codec):
 
         def compressed_bytes(path, order):
             common = ["--codec", codec.name, "--shape", "16", "8", "12", "--dtype", "float64",
-                      "--order", order, "--mode", codec.mode, "--json"]
+                      *(["--order", order] if order else []), "--mode", codec.mode, "--json"]
             if command == "verify":
                 args = ["verify", path, *common, "--param", "1e-6", "--threshold", "1e-6"]
             else:
@@ -168,6 +168,7 @@ def test_order_f_matches_c_layout(command, codec):
 
         c_bytes = compressed_bytes(c_path, "C")
         assert compressed_bytes(f_path, "F") == c_bytes
+        assert compressed_bytes(f_path, None) == c_bytes
         assert compressed_bytes(f_path, "C") > c_bytes
 
 
@@ -181,6 +182,7 @@ def test_compress_json_is_the_sidecar(tmp_path):
     assert r.exit_code == 0, r.output
     with open(out_path + ".meta.json") as f:
         assert json.loads(r.output) == json.load(f)
+    assert json.loads(r.output)["order"] == "F"
 
 
 def test_mode_defaults_to_codec_default(tmp_path, codec):
@@ -206,7 +208,7 @@ def test_sz3_compress_info_decompress(tmp_path):
     assert "sz3" in r.output and "rel" in r.output
     r = runner.invoke(cli, ["decompress", out_path, str(tmp_path / "rec.bin")])
     assert r.exit_code == 0, r.output
-    rec = np.fromfile(tmp_path / "rec.bin").reshape(arr.shape)
+    rec = np.fromfile(tmp_path / "rec.bin").reshape(arr.shape, order="F")
     assert np.abs(arr - rec).max() <= 1e-3 * (arr.max() - arr.min())
 
 

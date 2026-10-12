@@ -16,7 +16,7 @@ def _rand_field(shape=(8, 8, 8)):
 def _compress(tmp_path, codec, arr, **kw):
     in_path = str(tmp_path / "field.bin")
     out_path = str(tmp_path / f"field.bin{codec.ext}")
-    arr.tofile(in_path)
+    arr.ravel(order="F").tofile(in_path)
     args = dict(shape=arr.shape, dtype=str(arr.dtype), codec=codec.name, mode=codec.mode, param=codec.tight)
     meta = compress_file(in_path, out_path, **{**args, **kw})
     return in_path, out_path, meta
@@ -41,7 +41,7 @@ def test_compress_decompress_file_roundtrip(tmp_path, codec, dtype):
     _, out_path, _ = _compress(tmp_path, codec, arr)
     rec_path = str(tmp_path / "rec.bin")
     decompress_file(out_path, rec_path)
-    rec = np.fromfile(rec_path, dtype=dtype).reshape(arr.shape)
+    rec = np.fromfile(rec_path, dtype=dtype).reshape(arr.shape, order="F")
     assert np.abs(arr.astype(np.float64) - rec).max() <= codec.tight
 
 
@@ -65,7 +65,7 @@ def test_compress_file_strips_ghost(tmp_path, codec):
     _, out_path, meta = _compress(tmp_path, codec, arr, shape=arr.shape, ghost=(1, 0, 0))
     assert meta.shape == (8, 8, 8)
     decompress_file(out_path, str(tmp_path / "rec.bin"), restore_ghost=True)
-    rec = np.fromfile(tmp_path / "rec.bin").reshape(arr.shape)
+    rec = np.fromfile(tmp_path / "rec.bin").reshape(arr.shape, order="F")
     assert np.abs(rec[1:-1] - core).max() <= codec.tight
     assert (rec[0] == 0).all() and (rec[-1] == 0).all()
 

@@ -46,7 +46,7 @@ def read_field(
     path: str,
     shape: tuple[int, ...],
     dtype: str,
-    order: str = "C",
+    order: str = "F",
     ghost: tuple[int, ...] = (0, 0, 0),
 ) -> np.ndarray:
     """Read a raw field and strip ghost cells (the array a codec actually sees)."""
@@ -64,7 +64,7 @@ def compress_file(
     codec: str,
     mode: str,
     param: float,
-    order: str = "C",
+    order: str = "F",
     ghost: tuple[int, ...] = (0, 0, 0),
 ) -> FieldMetadata:
     c = get_codec(codec)

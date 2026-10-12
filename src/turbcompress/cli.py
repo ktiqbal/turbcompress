@@ -106,7 +106,7 @@ _dtype_opt = click.option(
 )
 _order_opt = click.option(
     "--order",
-    default="C",
+    default="F",
     show_default=True,
     type=click.Choice(["C", "F"]),
     help="Memory order.",

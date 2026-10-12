@@ -10,7 +10,7 @@ def read_raw_binary(
     path: str,
     shape: tuple[int, ...],
     dtype: str = "float32",
-    order: str = "C",
+    order: str = "F",
 ) -> np.ndarray:
     arr = np.fromfile(path, dtype=np.dtype(dtype))
     n = int(np.prod(shape))
@@ -35,7 +35,7 @@ def atomic_write_bytes(path: str, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-def write_raw_binary(path: str, array: np.ndarray, order: str = "C") -> None:
+def write_raw_binary(path: str, array: np.ndarray, order: str = "F") -> None:
     # tofile() always writes in logical C order regardless of memory layout,
     # so we must ravel in the intended order first to get the correct byte sequence.
     atomic_write_bytes(path, np.asarray(array).ravel(order=order).tobytes())

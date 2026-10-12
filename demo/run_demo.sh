@@ -21,7 +21,7 @@ echo "== generating fields in $data"
 "$py" "$here/gen_fields.py"
 "$py" "$here/gen_chaotic_field.py"
 
-shape=(--shape 64 64 64 --dtype float64)
+shape=(--shape 64 64 64 --dtype float64 --order C)
 for codec in zfp sz3; do
     case "$codec" in
         zfp) mode=fixed_accuracy ;;

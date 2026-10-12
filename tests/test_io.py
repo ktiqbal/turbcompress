@@ -43,7 +43,7 @@ def test_read_raw_binary_defaults_to_float32(tmp_path):
     arr.tofile(path)
     loaded = read_raw_binary(path, (2, 3, 4))
     assert loaded.dtype == np.float32
-    np.testing.assert_array_equal(loaded.ravel(), arr)
+    np.testing.assert_array_equal(loaded.ravel(order="F"), arr)
 
 
 def test_strip_ghost_cells():

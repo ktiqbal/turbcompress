@@ -95,6 +95,11 @@ def test_config_explicit_files_and_limit(bench):
     assert [os.path.basename(f) for f in limited.files] == ["pre_fld_0001.bin"]
 
 
+def test_config_order_defaults_to_f(bench):
+    text = DATASET.replace('order = "F"\n', '') + RUNS
+    assert load_config(_write(bench, text)).datasets[0].order == "F"
+
+
 def test_config_mode_defaults_to_codec_default(bench):
     cfg = load_config(_write(bench, DATASET + '[[run]]\ncodec = "zfp"\nparams = [1e-3]\n'))
     assert cfg.runs[0].mode == "fixed_accuracy"

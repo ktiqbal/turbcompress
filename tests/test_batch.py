@@ -10,6 +10,7 @@ from turbcompress.batch import batch_compress, batch_decompress, select_files
 from turbcompress.codecs import get_codec
 from turbcompress.cli import cli
 from turbcompress.manifest import Manifest
+from turbcompress.metadata import FieldMetadata
 
 from .conftest import require
 
@@ -18,7 +19,7 @@ SHAPE = (8, 8, 8)
 
 def _field(path, shape=SHAPE, seed=0):
     arr = np.random.default_rng(seed).random(shape).astype(np.float32)
-    arr.tofile(path)
+    arr.ravel(order="F").tofile(path)
     return arr
 
 
@@ -259,6 +260,12 @@ def test_batch_f_order_float32_roundtrip(tmp_path, codec):
     for name, arr in fields.items():
         rec = np.fromfile(os.path.join(dec.output_dir, name), np.float32).reshape(shape, order="F")
         assert np.abs(rec - arr).max() <= 1e-4
+
+
+def test_batch_compress_defaults_to_f_order(data_dir, tmp_path, codec):
+    out = str(tmp_path / "out")
+    batch_compress(data_dir, out, SHAPE, "float32", codec.name, codec.mode, codec.loose, limit=1)
+    assert FieldMetadata.from_json(os.path.join(out, f"vex_fld_0000.bin{codec.ext}.meta.json")).order == "F"
 
 
 # ---------------------------------------------------------------------------

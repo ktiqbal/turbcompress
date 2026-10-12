@@ -14,7 +14,7 @@ class FieldMetadata:
     mode: str
     param: float
     codec_version: Optional[str] = None
-    order: Literal["C", "F"] = "C"
+    order: Literal["C", "F"] = "F"
     source_checksum: Optional[str] = None
     source_path: Optional[str] = None
     ghost_cells: tuple[int, int, int] = (0, 0, 0)

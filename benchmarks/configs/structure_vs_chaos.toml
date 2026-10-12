@@ -10,6 +10,7 @@ name = "turbulence"
 dir = "../../demo/data"
 shape = [64, 64, 64]
 dtype = "float64"
+order = "C"
 files = ["phi_fld_0000.bin"]
 
 [[dataset]]
@@ -17,6 +18,7 @@ name = "chaotic"
 dir = "../../demo/data"
 shape = [64, 64, 64]
 dtype = "float64"
+order = "C"
 files = ["chaotic_fld_0000.bin"]
 
 [[run]]
