@@ -34,13 +34,13 @@ htmlcov/
 *.tmp
 
 # Batch output directories, run logs, manifests and sweep results
-zfp-compressed/
-zfp-decompressed/
-zfp_run_*.txt
+*-compressed/
+decompressed/
+run_*.txt
 manifest.csv
 *.csv
 
-# Plots from viz.py
+# Plots
 *.png
 *.pdf
 
@@ -54,10 +54,10 @@ manifest.csv
 *-plan.md
 *_plan.md
 
-# Benchmark results
+# Benchmark results and demo data/output
 benchmarks/results/
+demo/data/
+demo/out/
 
-# Legacy toolboxes, kept locally for reference only
-zfp/
-sz3/
-archive/
+# Old zfp_toolbox / sz3_toolbox, kept locally for reference only
+/archive/

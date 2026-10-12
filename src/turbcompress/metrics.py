@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import os
-
 import numpy as np
 
 # Shell energies below this fraction of the total are FFT round-off (fp64 puts
@@ -39,12 +37,6 @@ def basic_error_stats(
         "max_abs_error_over_range": max_abs / value_range if value_range > 0 else float("nan"),
         "psnr_db": psnr,
     }
-
-
-def compression_ratio(original_path: str, compressed_path: str) -> float:
-    orig_bytes = os.path.getsize(original_path)
-    comp_bytes = os.path.getsize(compressed_path)
-    return orig_bytes / comp_bytes
 
 
 def divergence(

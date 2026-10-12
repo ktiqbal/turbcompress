@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import csv
-import json
 import os
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timezone
@@ -44,18 +43,6 @@ class Manifest:
     def __init__(self, path: str) -> None:
         self.path = path
         self.entries: list[ManifestEntry] = []
-
-    def add(self, entry: ManifestEntry) -> None:
-        self.entries.append(entry)
-
-    def save(self) -> None:
-        if not self.entries:
-            return
-        with open(self.path, "w", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=FIELDNAMES)
-            writer.writeheader()
-            for e in self.entries:
-                writer.writerow(asdict(e))
 
     @staticmethod
     def check_header(path: str) -> None:
@@ -110,6 +97,3 @@ class Manifest:
                     )
                 )
         return m
-
-    def to_json(self) -> str:
-        return json.dumps([asdict(e) for e in self.entries], indent=2)
