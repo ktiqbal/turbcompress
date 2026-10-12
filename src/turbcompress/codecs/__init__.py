@@ -13,6 +13,7 @@ from types import ModuleType
 # name -> extension of its compressed files
 _EXTENSIONS = {
     "zfp": ".zfp",
+    "sz3": ".sz3",
 }
 
 

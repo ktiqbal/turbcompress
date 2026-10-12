@@ -108,6 +108,14 @@ def decompressed_path(compressed_path: str, output_dir: str) -> str:
     return os.path.join(output_dir, os.path.splitext(os.path.basename(compressed_path))[0])
 
 
+def output_clashes(files: Sequence[str], output_dir: str) -> dict[str, list[str]]:
+    """Output paths that more than one input would decompress to (foo.bin.zfp + foo.bin.sz3)."""
+    by_out: dict[str, list[str]] = {}
+    for p in files:
+        by_out.setdefault(decompressed_path(p, output_dir), []).append(p)
+    return {out: ins for out, ins in by_out.items() if len(ins) > 1}
+
+
 def _installed_codecs() -> list[str]:
     names = []
     for c in codec_names():
@@ -326,13 +334,22 @@ def batch_decompress(
     Each file's codec comes from its sidecar, so a directory may mix codecs.
     output_dir defaults to <input_dir>/decompressed; output names drop the codec
     extension. A file whose output would overwrite the original source (sidecar
-    source_path) is refused and recorded as failed.
+    source_path) is refused and recorded as failed; if two inputs would write the
+    same output, nothing runs and ValueError is raised.
     Each run writes <output_dir>/run_<timestamp>.txt (see RunLog).
     """
     if selection is None:
         selection = select_files(input_dir, pattern, field_regex, limit)
     if output_dir is None:
         output_dir = default_decompress_dir(input_dir)
+    clashes = output_clashes(selection.files, output_dir)
+    if clashes:
+        raise ValueError(
+            "several inputs would decompress to the same file: "
+            + "; ".join(f"{', '.join(map(os.path.basename, ins))} -> {os.path.basename(out)}"
+                        for out, ins in clashes.items())
+            + "; select one codec with --pattern (e.g. '*.zfp')"
+        )
     os.makedirs(output_dir, exist_ok=True)
 
     log = RunLog(output_dir, "decompress")

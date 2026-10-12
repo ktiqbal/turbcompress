@@ -2,15 +2,16 @@ import glob
 import json
 import os
 
-from importlib.metadata import version
-
 import numpy as np
 import pytest
 from click.testing import CliRunner
 
 from turbcompress.batch import batch_compress, batch_decompress, select_files
+from turbcompress.codecs import get_codec
 from turbcompress.cli import cli
 from turbcompress.manifest import Manifest
+
+from .conftest import require
 
 SHAPE = (8, 8, 8)
 
@@ -96,15 +97,15 @@ def test_select_missing_dir(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_batch_compress_keeps_going_and_records(data_dir, tmp_path):
+def test_batch_compress_keeps_going_and_records(data_dir, tmp_path, codec):
     out = str(tmp_path / "out")
-    res = batch_compress(data_dir, out, SHAPE, "float32", "zfp", "fixed_accuracy", 1e-3, compute_error=True)
+    res = batch_compress(data_dir, out, SHAPE, "float32", codec.name, codec.mode, codec.loose, compute_error=True)
 
     assert res.failed == ["vey_fld_0000.bin"]
     assert len(res.results) == 6
     assert sorted(os.listdir(out)) == sorted(
-        [f"vex_fld_{i:04d}.bin.zfp" for i in range(5)]
-        + [f"vex_fld_{i:04d}.bin.zfp.meta.json" for i in range(5)]
+        [f"vex_fld_{i:04d}.bin{codec.ext}" for i in range(5)]
+        + [f"vex_fld_{i:04d}.bin{codec.ext}.meta.json" for i in range(5)]
         + ["manifest.csv", os.path.basename(res.log_path)]
     )  # no .tmp leftovers, nothing for the failed file
 
@@ -116,17 +117,18 @@ def test_batch_compress_keeps_going_and_records(data_dir, tmp_path):
     m = Manifest.load(res.manifest_path)
     assert [e.status for e in m.entries] == ["ok"] * 5 + ["failed"]
     assert m.entries[-1].compression_ratio is None and "values" in m.entries[-1].error
-    assert all(e.max_abs_error <= 1e-3 for e in m.entries[:5])
+    assert all(0 < e.max_abs_error <= codec.loose for e in m.entries[:5])
     assert {e.run_id for e in m.entries} == {os.path.basename(res.log_path)[4:-4]}
-    assert {(e.codec, e.mode, e.param) for e in m.entries} == {("zfp", "fixed_accuracy", 1e-3)}
-    assert {e.codec_version for e in m.entries} == {version("zfpy")}
-    assert "codec:            zfp" in log
-    assert f"zfp {version('zfpy')}" in log
+    assert {(e.codec, e.mode, e.param) for e in m.entries} == {(codec.name, codec.mode, codec.loose)}
+    codec_version = get_codec(codec.name).version()
+    assert {e.codec_version for e in m.entries} == {codec_version}
+    assert f"codec:            {codec.name}" in log
+    assert f"{codec.name} {codec_version}" in log
 
 
-def test_batch_compress_default_output_dir_and_complete_status(data_dir):
-    res = batch_compress(data_dir, None, SHAPE, "float32", "zfp", "fixed_accuracy", 1e-3, limit=2)
-    assert res.output_dir == os.path.join(data_dir, "zfp-compressed")
+def test_batch_compress_default_output_dir_and_complete_status(data_dir, codec):
+    res = batch_compress(data_dir, None, SHAPE, "float32", codec.name, codec.mode, codec.loose, limit=2)
+    assert res.output_dir == os.path.join(data_dir, f"{codec.name}-compressed")
     assert res.failed == []
     assert _log(res.output_dir).rstrip().endswith("status:           complete")
 
@@ -170,9 +172,9 @@ def test_batch_compress_workers(data_dir, tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_batch_decompress_roundtrip(data_dir, tmp_path):
+def test_batch_decompress_roundtrip(data_dir, tmp_path, codec):
     out = str(tmp_path / "out")
-    batch_compress(data_dir, out, SHAPE, "float32", "zfp", "fixed_accuracy", 1e-4, limit=2)
+    batch_compress(data_dir, out, SHAPE, "float32", codec.name, codec.mode, 1e-4, limit=2)
     res = batch_decompress(out)
     assert res.output_dir == os.path.join(out, "decompressed")
     assert res.failed == []
@@ -183,15 +185,80 @@ def test_batch_decompress_roundtrip(data_dir, tmp_path):
         assert np.abs(orig - rec).max() <= 1e-4
 
 
-def test_batch_decompress_refuses_to_overwrite_source(data_dir, tmp_path):
+def test_batch_decompress_refuses_to_overwrite_source(data_dir, tmp_path, codec):
     out = str(tmp_path / "out")
-    batch_compress(data_dir, out, SHAPE, "float32", "zfp", "fixed_accuracy", 1e-3, limit=1)
+    batch_compress(data_dir, out, SHAPE, "float32", codec.name, codec.mode, codec.loose, limit=1)
     src = os.path.join(data_dir, "vex_fld_0000.bin")
     before = open(src, "rb").read()
     res = batch_decompress(out, data_dir)
-    assert res.failed == ["vex_fld_0000.bin.zfp"]
+    assert res.failed == [f"vex_fld_0000.bin{codec.ext}"]
     assert "refusing to overwrite" in res.results[0]["error"]
     assert open(src, "rb").read() == before
+
+
+def _mixed_dir(data_dir, tmp_path):
+    """zfp-compressed vex_fld_0000/1 and sz3-compressed vex_fld_0002 in one directory."""
+    require("sz3")
+    out = str(tmp_path / "mixed")
+    batch_compress(data_dir, out, SHAPE, "float32", "zfp", "fixed_accuracy", 1e-4, limit=2)
+    sel = select_files(data_dir, "vex_fld_0002.bin")
+    batch_compress(data_dir, out, SHAPE, "float32", "sz3", "abs", 1e-4, selection=sel)
+    return out
+
+
+def test_batch_decompress_mixed_codecs_uses_each_sidecar(data_dir, tmp_path):
+    out = _mixed_dir(data_dir, tmp_path)
+    res = batch_decompress(out, limit=None)
+    assert res.failed == []
+    assert _names(res.selection.files) == ["vex_fld_0000.bin.zfp", "vex_fld_0001.bin.zfp", "vex_fld_0002.bin.sz3"]
+    for i in range(3):
+        name = f"vex_fld_{i:04d}.bin"
+        orig = np.fromfile(os.path.join(data_dir, name), np.float32)
+        rec = np.fromfile(os.path.join(res.output_dir, name), np.float32)
+        assert 0 < np.abs(orig - rec).max() <= 1e-4
+    log = _log(res.output_dir)
+    assert f"zfp {get_codec('zfp').version()}" in log and f"sz3 {get_codec('sz3').version()}" in log
+
+
+def test_batch_decompress_refuses_two_inputs_for_one_output(data_dir, tmp_path):
+    # vex_fld_0000.bin.zfp and vex_fld_0000.bin.sz3 would both write vex_fld_0000.bin
+    out = _mixed_dir(data_dir, tmp_path)
+    sel = select_files(data_dir, "vex_fld_0000.bin")
+    batch_compress(data_dir, out, SHAPE, "float32", "sz3", "abs", 1e-4, selection=sel)
+    with pytest.raises(ValueError, match=r"vex_fld_0000\.bin\.sz3, vex_fld_0000\.bin\.zfp -> vex_fld_0000\.bin;"):
+        batch_decompress(out, limit=None)
+    assert not os.path.exists(os.path.join(out, "decompressed"))
+    res = batch_decompress(out, pattern="*.sz3")
+    assert res.failed == [] and len(res.results) == 2
+
+
+def test_batch_decompress_missing_sidecar_fails_that_file(data_dir, tmp_path, codec):
+    out = str(tmp_path / "out")
+    batch_compress(data_dir, out, SHAPE, "float32", codec.name, codec.mode, codec.loose, limit=2)
+    os.remove(os.path.join(out, f"vex_fld_0000.bin{codec.ext}.meta.json"))
+    res = batch_decompress(out)
+    assert res.failed == [f"vex_fld_0000.bin{codec.ext}"]
+    assert "meta.json" in res.results[0]["error"]
+    assert sorted(os.listdir(res.output_dir)) == sorted([os.path.basename(res.log_path), "vex_fld_0001.bin"])
+
+
+def test_batch_f_order_float32_roundtrip(tmp_path, codec):
+    shape = (16, 8, 12)
+    x, y, z = np.meshgrid(*[np.linspace(0, 1, n) for n in shape], indexing="ij")
+    d = tmp_path / "data"
+    d.mkdir()
+    fields = {}
+    for i, name in enumerate(["pre", "vex"]):
+        arr = (np.sin((6 + i) * x) * np.cos(3 * y) + z).astype(np.float32)
+        arr.ravel(order="F").tofile(d / f"{name}_fld_0001.bin")
+        fields[f"{name}_fld_0001.bin"] = arr
+    res = batch_compress(str(d), None, shape, "float32", codec.name, codec.mode, 1e-4, order="F")
+    assert res.failed == []
+    dec = batch_decompress(res.output_dir)
+    assert dec.failed == []
+    for name, arr in fields.items():
+        rec = np.fromfile(os.path.join(dec.output_dir, name), np.float32).reshape(shape, order="F")
+        assert np.abs(rec - arr).max() <= 1e-4
 
 
 # ---------------------------------------------------------------------------
@@ -316,6 +383,32 @@ def test_cli_codec_is_required(data_dir):
     r = _invoke("batch-compress", data_dir, "--shape", 8, 8, 8, "--param", "1e-3")
     assert r.exit_code == 2
     assert "--codec" in r.output
+
+
+def test_cli_batch_roundtrip_per_codec(data_dir, tmp_path, codec):
+    r = _invoke("batch-compress", data_dir, "--codec", codec.name, "--shape", 8, 8, 8,
+                "--param", codec.loose, "--limit", 2)
+    assert r.exit_code == 0, r.output
+    out = os.path.join(data_dir, f"{codec.name}-compressed")
+    assert sorted(f for f in os.listdir(out) if f.endswith(codec.ext)) == [
+        f"vex_fld_{i:04d}.bin{codec.ext}" for i in range(2)]
+    r = _invoke("batch-decompress", out)
+    assert r.exit_code == 0, r.output
+    rec = np.fromfile(os.path.join(out, "decompressed", "vex_fld_0001.bin"), np.float32)
+    assert np.abs(rec - np.fromfile(os.path.join(data_dir, "vex_fld_0001.bin"), np.float32)).max() <= codec.loose
+
+
+def test_cli_batch_decompress_reports_output_clash(data_dir, tmp_path):
+    out = _mixed_dir(data_dir, tmp_path)
+    sel = select_files(data_dir, "vex_fld_0000.bin")
+    batch_compress(data_dir, out, SHAPE, "float32", "sz3", "abs", 1e-4, selection=sel)
+    r = _invoke("batch-decompress", out, "--dry-run")
+    assert r.exit_code == 0, r.output
+    assert "vex_fld_0000.bin.sz3  (same output as vex_fld_0000.bin.zfp -- run would be refused" in r.output
+    r = _invoke("batch-decompress", out)
+    assert r.exit_code == 1
+    assert "several inputs would decompress to the same file" in r.output
+    assert not os.path.exists(os.path.join(out, "decompressed"))
 
 
 def test_cli_mode_must_belong_to_codec(data_dir):

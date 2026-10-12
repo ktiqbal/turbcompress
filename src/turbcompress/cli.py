@@ -121,14 +121,17 @@ _mode_opt = click.option(
     "--mode",
     default=None,
     help="Codec mode (default: the codec's default). "
-         "zfp: fixed_accuracy (default), fixed_rate, fixed_precision.",
+         "zfp: fixed_accuracy (default), fixed_rate, fixed_precision. "
+         "sz3: abs (default), rel, psnr, l2norm.",
 )
 _param_opt = click.option(
     "--param",
     type=float,
     required=True,
     help="Mode parameter. zfp: fixed_accuracy = absolute error tolerance, "
-         "fixed_rate = bits per value, fixed_precision = bit planes kept.",
+         "fixed_rate = bits per value, fixed_precision = bit planes kept. "
+         "sz3: abs = absolute error bound, rel = error bound as a fraction of the "
+         "value range, psnr = minimum PSNR in dB, l2norm = bound on the L2 norm of the error.",
 )
 _json_opt = click.option(
     "--json", "as_json", is_flag=True, default=False, help="Output as JSON."
@@ -495,7 +498,7 @@ def batch_decompress(input_dir, output_dir, pattern, field_regex, limit, dry_run
     OUTPUT_DIR/run_<timestamp>.txt; the exit code is 1 if any file failed.
     """
     from .batch import batch_decompress as _batch_decompress
-    from .batch import decompressed_path, default_decompress_dir, patterns_str
+    from .batch import decompressed_path, default_decompress_dir, output_clashes, patterns_str
 
     pattern = pattern or DEFAULT_DECOMPRESS_PATTERNS
     sel = _select(input_dir, pattern, field_regex, limit)
@@ -511,14 +514,22 @@ def batch_decompress(input_dir, output_dir, pattern, field_regex, limit, dry_run
         header()
         _echo_out_dir(out_dir)
         notes = {}
+        clashes = output_clashes(sel.files, out_dir)
         for p in sel.files:
             remarks = []
             out_path = decompressed_path(p, out_dir)
             meta_path = metadata_path_for(p)
+            if out_path in clashes:
+                others = [os.path.basename(q) for q in clashes[out_path] if q != p]
+                remarks.append(f"same output as {', '.join(others)} -- run would be refused")
             if not os.path.exists(meta_path):
                 remarks.append("no .meta.json sidecar -- would fail")
             else:
-                src = FieldMetadata.from_json(meta_path).source_path
+                try:
+                    src = FieldMetadata.from_json(meta_path).source_path
+                except ValueError as e:
+                    remarks.append(f"unreadable sidecar ({e}) -- would fail")
+                    src = None
                 if src and os.path.abspath(out_path) == os.path.abspath(src):
                     remarks.append("output is the original source file -- would be refused")
             if os.path.exists(out_path):
@@ -531,10 +542,13 @@ def batch_decompress(input_dir, output_dir, pattern, field_regex, limit, dry_run
         click.echo(f"warning: skipping {len(sel.skipped)} matched name(s) that are not regular files matching --field-regex: {' '.join(sel.skipped)}", err=True)
     header()
     click.echo(f"output dir  : {out_dir}\n")
-    res = _batch_decompress(
-        input_dir, out_dir, pattern=pattern, n_workers=workers,
-        field_regex=field_regex, limit=limit, selection=sel, progress=_decompress_progress,
-    )
+    try:
+        res = _batch_decompress(
+            input_dir, out_dir, pattern=pattern, n_workers=workers,
+            field_regex=field_regex, limit=limit, selection=sel, progress=_decompress_progress,
+        )
+    except ValueError as e:  # e.g. foo.bin.zfp and foo.bin.sz3 both selected
+        raise click.ClickException(str(e))
     _echo_summary(res)
     if res.failed:
         sys.exit(1)
