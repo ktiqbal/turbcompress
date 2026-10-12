@@ -1,0 +1,63 @@
+# Python build artefacts
+__pycache__/
+*.py[cod]
+*.so
+build/
+dist/
+*.egg-info/
+*.egg
+.eggs/
+pip-wheel-metadata/
+
+# Environments and tool caches
+.venv/
+venv/
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Raw and compressed field data
+*.bin
+*.zfp
+*.sz3
+*.meta.json
+*.npy
+*.npz
+*.h5
+*.hdf5
+
+# Interrupted atomic writes (io.py / metadata.py write path + ".tmp")
+*.tmp
+
+# Batch output directories, run logs, manifests and sweep results
+zfp-compressed/
+zfp-decompressed/
+zfp_run_*.txt
+manifest.csv
+*.csv
+
+# Plots from viz.py
+*.png
+*.pdf
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Plan files
+*-plan.md
+*_plan.md
+
+# Benchmark results
+benchmarks/results/
+
+# Legacy toolboxes, kept locally for reference only
+zfp/
+sz3/
+archive/

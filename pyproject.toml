@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "turbcompress"
+version = "0.1.0"
+description = "Benchmark lossy compressors (zfp, SZ3) on raw binary turbulent-flow fields."
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.24",
+    "click>=8.0",
+    "matplotlib>=3.7",
+]
+
+[project.optional-dependencies]
+zfp = ["zfpy>=1.0.0"]
+sz3 = ["pysz>=1.0.3"]
+all = ["zfpy>=1.0.0", "pysz>=1.0.3"]
+dev = ["pytest"]
+
+[project.scripts]
+turbcompress = "turbcompress.cli:cli"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["turbcompress*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
