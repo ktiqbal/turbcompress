@@ -8,19 +8,29 @@ Codecs: [zfp](https://github.com/LLNL/zfp) (via `zfpy`) and [SZ3](https://github
 
 ## Install
 
+Needs Python >= 3.11. Everything is installed into a `.venv/` inside the clone (git-ignored).
+
 ```bash
 git clone <repo-url> algorithms && cd algorithms
 python3 -m venv .venv
 .venv/bin/pip install -e ".[all,dev]"     # or ".[zfp]" / ".[sz3]" for one codec
 .venv/bin/python -m pytest -q             # ~3 s
+bash demo/run_demo.sh                     # optional end-to-end check on synthetic data
 ```
 
 A codec whose library is not installed only fails when it is used, with the `pip install` line to fix it.
+`zfpy` and `pysz` ship prebuilt wheels for common Linux and macOS setups; elsewhere pip may need
+a compiler to build them.
+
+Dependency versions are lower bounds, not pinned, so two installs can get different codec versions
+and slightly different results. Every sidecar and run log records the codec version used; to
+reproduce someone's numbers exactly, install the same versions.
 
 ## Data assumptions
 
 - Headerless raw binary, one field per file; you give `--shape` (1-4 ints), `--dtype` (default
-  `float32`) and `--order` (`F` by default, or `C`).
+  `float32`) and `--order` (`F` by default, matching the DNS output; pass `--order C` for
+  C-ordered files, or they are read scrambled without any error).
 - Field files are named like `vex_fld_0037129.bin`. Batch commands and benchmarks only pick names
   matching `--field-regex` (default `^[A-Za-z0-9]+_fld_[0-9]+\.bin$`), so solver files such as
   `grid.bin` or `fld_u.bin` are never touched by a broad glob.
