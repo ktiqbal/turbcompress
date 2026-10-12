@@ -1,0 +1,55 @@
+# Smooth turbulence-like field (k^-5/3 spectrum) against a chaotic field built
+# from independent logistic-map trajectories, a near worst case for predictive
+# compressors. Generate the data first with demo/run_demo.sh.
+#
+# abs, psnr, l2norm and the zfp modes act on absolute values, so compare the two
+# fields by max_abs_error_over_range (the plot's y axis), not by param.
+
+[[dataset]]
+name = "turbulence"
+dir = "../../demo/data"
+shape = [64, 64, 64]
+dtype = "float64"
+files = ["phi_fld_0000.bin"]
+
+[[dataset]]
+name = "chaotic"
+dir = "../../demo/data"
+shape = [64, 64, 64]
+dtype = "float64"
+files = ["chaotic_fld_0000.bin"]
+
+[[run]]
+codec = "zfp"
+mode = "fixed_accuracy"
+params = [1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6]
+
+[[run]]
+codec = "zfp"
+mode = "fixed_rate"
+params = [2, 4, 8, 16, 32]
+
+[[run]]
+codec = "zfp"
+mode = "fixed_precision"
+params = [8, 16, 24, 32, 48]
+
+[[run]]
+codec = "sz3"
+mode = "abs"
+params = [1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6]
+
+[[run]]
+codec = "sz3"
+mode = "rel"
+params = [1e-1, 1e-2, 1e-3, 1e-4]
+
+[[run]]
+codec = "sz3"
+mode = "psnr"
+params = [40, 60, 80, 100]
+
+[[run]]
+codec = "sz3"
+mode = "l2norm"
+params = [50, 10, 1, 0.1, 0.01]

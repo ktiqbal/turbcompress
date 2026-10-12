@@ -1,0 +1,36 @@
+# One snapshot of each field from the bubbly-turbulence DNS test set.
+#   export TURB_DATA=/path/to/run/data
+#   turbcompress benchmark benchmarks/configs/dns_test.toml --dry-run
+
+[[dataset]]
+name = "dns"
+dir = "${TURB_DATA}"
+shape = [512, 256, 360]
+dtype = "float32"
+order = "F"
+files = ["pre_fld_0037129.bin", "vex_fld_0037129.bin", "vey_fld_0037129.bin", "vez_fld_0037129.bin"]
+
+[[run]]
+codec = "zfp"
+mode = "fixed_accuracy"
+params = [1e-2, 1e-3, 1e-4, 1e-5]
+
+[[run]]
+codec = "zfp"
+mode = "fixed_rate"
+params = [4, 8, 16]
+
+[[run]]
+codec = "sz3"
+mode = "abs"
+params = [1e-2, 1e-3, 1e-4, 1e-5]
+
+[[run]]
+codec = "sz3"
+mode = "rel"
+params = [1e-2, 1e-3, 1e-4]
+
+[[run]]
+codec = "sz3"
+mode = "psnr"
+params = [60, 80, 100]

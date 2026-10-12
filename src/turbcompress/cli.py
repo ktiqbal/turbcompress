@@ -555,6 +555,68 @@ def batch_decompress(input_dir, output_dir, pattern, field_regex, limit, dry_run
 
 
 # ---------------------------------------------------------------------------
+# benchmark
+# ---------------------------------------------------------------------------
+
+
+@cli.command()
+@click.argument("config", type=click.Path(exists=True, dir_okay=False))
+@click.option("--out", "out_dir", default=None,
+              help="Output directory [default: benchmarks/results/<config name>-<timestamp>].")
+@_dry_run_opt
+def benchmark(config, out_dir, dry_run):
+    """Compress every dataset file in CONFIG (TOML) with every run's params and
+    record ratio, error and speed in OUT/results.csv, plus ratio_vs_error.png.
+
+    The whole config is checked (codecs installed, modes valid, file sizes match
+    shape and dtype) before anything runs. Exit code 1 if any point failed.
+    """
+    from datetime import datetime
+
+    from .benchmark import ConfigError, load_config, run_benchmark
+
+    try:
+        cfg = load_config(config)
+    except ConfigError as e:
+        raise click.ClickException(str(e))
+
+    for ds in cfg.datasets:
+        click.echo(f"dataset {ds.name}: {ds.dir}  shape {ds.shape} {ds.dtype} order {ds.order}")
+        for f in ds.files:
+            click.echo(f"  {os.path.basename(f)}")
+    for r in cfg.runs:
+        click.echo(f"run {r.codec} {r.mode}: {', '.join(f'{p:g}' for p in r.params)}")
+    click.echo(f"{cfg.n_points} points")
+    if dry_run:
+        click.echo("dry run: nothing was compressed or written")
+        return
+
+    if out_dir is None:
+        stem = os.path.splitext(os.path.basename(config))[0]
+        out_dir = os.path.join("benchmarks", "results", f"{stem}-{datetime.now():%Y%m%d-%H%M%S}")
+    click.echo(f"output dir: {os.path.abspath(out_dir)}\n")
+
+    def progress(row):
+        where = f"{row['dataset']}/{row['file']}  {row['codec']} {row['mode']} {row['param']:g}"
+        if row["status"] == "ok":
+            click.echo(f"  ok      {where}  ratio {row['compression_ratio']:.2f}x  "
+                       f"max err/range {row['max_abs_error_over_range']:.2e}")
+        else:
+            click.echo(f"  FAILED  {where}: {row['error']}")
+
+    try:
+        res = run_benchmark(cfg, out_dir, progress=progress)
+    except FileExistsError as e:
+        raise click.ClickException(str(e))
+    click.echo(f"\n{len(res.rows)} points, {res.failed} failed")
+    click.echo(f"results : {res.csv_path}")
+    click.echo(f"plot    : {res.plot_path}")
+    click.echo(f"run log : {res.log_path}")
+    if res.failed:
+        sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
 # info
 # ---------------------------------------------------------------------------
 
