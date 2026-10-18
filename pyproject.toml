@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "turbcompress"
 version = "0.1.0"
-description = "Benchmark lossy compressors (zfp, SZ3) on raw binary turbulent-flow fields."
+description = "Run lossy compressors (zfp, SZ3) on raw binary turbulent DNS fields."
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=1.24",

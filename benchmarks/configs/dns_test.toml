@@ -1,4 +1,4 @@
-# One snapshot of each field from the bubbly-turbulence DNS test set.
+# One snapshot of pressure and each velocity component from a 512x256x360 DNS test set.
 #   export TURB_DATA=/path/to/run/data
 #   turbcompress benchmark benchmarks/configs/dns_test.toml --dry-run
 
