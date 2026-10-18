@@ -26,8 +26,8 @@ order=F
 mode=fixed_accuracy
 param=1e-3
 pattern='*_fld_*.bin'
-limit=3                 # number of files, or "all"
-workers=1
+limit='all'                 # number of files, or "all"
+workers=4
 
 "$tc" batch-compress "$data" "$out" \
     --codec zfp --mode "$mode" --param "$param" \
