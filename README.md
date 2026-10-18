@@ -147,8 +147,8 @@ empty or new, and gets:
 - `ratio_vs_error.png`: max error / value range against ratio, a panel per dataset, a line per codec + mode.
 - a copy of the config and a `run_<timestamp>.txt` log with host, versions and command.
 
-Configs: `dns_test.toml` (one snapshot of pressure and the three velocity components from a
-512x256x360 DNS test set; edit `shape` and `files` for other data) and `structure_vs_chaos.toml`
+Configs: `dns_test.toml` (DNS fields under `${TURB_DATA}`; edit `shape` and `files` for your
+data) and `structure_vs_chaos.toml`
 (a smooth k^-5/3 field against a chaotic logistic-map field; needs the demo data).
 
 ## Demo
