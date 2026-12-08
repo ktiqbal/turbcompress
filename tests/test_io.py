@@ -5,7 +5,10 @@ import numpy as np
 import pytest
 
 from turbcompress.io import (
+    RawLayout,
+    atomic_writer,
     checksum_file,
+    open_array,
     pad_ghost_cells,
     read_raw_binary,
     strip_ghost_cells,
@@ -80,3 +83,81 @@ def test_checksum_deterministic():
         assert len(c1) == 64  # sha256 hex
     finally:
         os.unlink(path)
+
+
+def _packed_file(path, arrays, order, trailer=b""):
+    with open(path, "wb") as f:
+        for a in arrays:
+            f.write(a.ravel(order=order).tobytes())
+        f.write(trailer)
+
+
+@pytest.mark.parametrize("order", ["C", "F"])
+def test_open_array_picks_kth_array_of_packed_file(tmp_path, order):
+    shape = (3, 4, 5)
+    arrays = [np.random.default_rng(k).random(shape) for k in range(3)]
+    path = str(tmp_path / "packed.bin")
+    _packed_file(path, arrays, order, trailer=b"\x01" * 24)
+    layout = RawLayout(shape, "float64", order, arrays_per_file=3, trailer_bytes=24)
+    for k in range(3):
+        np.testing.assert_array_equal(open_array(path, layout, k), arrays[k])
+
+
+def test_open_array_is_read_only(tmp_path):
+    path = str(tmp_path / "a.bin")
+    np.zeros(8).tofile(path)
+    mm = open_array(path, RawLayout((2, 4), "float64"))
+    with pytest.raises(ValueError):
+        mm[0, 0] = 1.0
+
+
+@pytest.mark.parametrize("extra", [-1, 1])
+def test_open_array_rejects_size_mismatch(tmp_path, extra):
+    path = str(tmp_path / "a.bin")
+    _packed_file(path, [np.zeros((2, 3)), np.zeros((2, 3))], "F", trailer=b"\0" * (8 + extra))
+    layout = RawLayout((2, 3), "float64", arrays_per_file=2, trailer_bytes=8)
+    with pytest.raises(ValueError, match=f"{104 + extra} bytes.*104 bytes"):
+        open_array(path, layout, 0)
+
+
+def test_open_array_rejects_index_out_of_range(tmp_path):
+    path = str(tmp_path / "a.bin")
+    np.zeros(12).tofile(path)
+    with pytest.raises(ValueError, match="out of range"):
+        open_array(path, RawLayout((2, 3), "float64", arrays_per_file=2), 2)
+
+
+def test_raw_layout_rejects_bad_values():
+    with pytest.raises(ValueError):
+        RawLayout((2,), "float64", arrays_per_file=0)
+    with pytest.raises(ValueError):
+        RawLayout((2,), "float64", trailer_bytes=-1)
+
+
+def test_atomic_writer_commits_on_success(tmp_path):
+    path = str(tmp_path / "out.bin")
+    with atomic_writer(path) as f:
+        f.write(b"ab")
+        f.write(b"cd")
+    assert open(path, "rb").read() == b"abcd"
+    assert os.listdir(tmp_path) == ["out.bin"]
+
+
+def test_atomic_writer_leaves_nothing_on_error(tmp_path):
+    path = str(tmp_path / "out.bin")
+    with pytest.raises(RuntimeError):
+        with atomic_writer(path) as f:
+            f.write(b"partial")
+            raise RuntimeError("boom")
+    assert os.listdir(tmp_path) == []
+
+
+def test_atomic_writer_keeps_old_file_on_error(tmp_path):
+    path = tmp_path / "out.bin"
+    path.write_bytes(b"old")
+    with pytest.raises(RuntimeError):
+        with atomic_writer(str(path)) as f:
+            f.write(b"new")
+            raise RuntimeError("boom")
+    assert path.read_bytes() == b"old"
+    assert os.listdir(tmp_path) == ["out.bin"]

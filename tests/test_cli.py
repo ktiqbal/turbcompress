@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import tempfile
 
 import numpy as np
@@ -221,3 +222,144 @@ def test_sz3_rejects_zfp_mode(tmp_path):
     assert r.exit_code == 2
     assert "abs, rel, psnr, l2norm" in r.output
     assert not (tmp_path / "o.sz3").exists()
+
+
+# ---------------------------------------------------------------------------
+# tensor-compress / tensor-decompress
+# ---------------------------------------------------------------------------
+
+
+def _tensor_inputs(tmp_path):
+    """Packed stress file: xx, xy, xz, yy, yz, zz + one extra array + 24 trailer bytes."""
+    from turbcompress import conformation as cf
+
+    from .test_conformation import spd_sample
+
+    shape = (6, 5, 4)
+    n = 120
+    C = spd_sample(n, L2=3600.0)
+    tau = cf.conformation_to_stress(C, 2e-6, cf.peterlin_f(C["xx"] + C["yy"] + C["zz"], cf.Model("fene-p", 3600.0, "L2")))
+    path = str(tmp_path / "fls")
+    with open(path, "wb") as f:
+        for c in ("xx", "xy", "xz", "yy", "yz", "zz"):
+            f.write(tau[c].tobytes())
+        f.write(np.zeros(n).tobytes() + b"\0" * 24)
+    comps = [f"--comp={c}={path}:{k}" for k, c in enumerate(("xx", "xy", "xz", "yy", "yz", "zz"))]
+    return comps + ["--shape", "6", "5", "4", "--dtype", "float64", "--arrays-per-file", "7",
+                    "--trailer-bytes", "24", "--model", "fene-p", "--L2", "3600", "--modulus", "2e-6",
+                    "--tol", "1e-3"]
+
+
+def test_tensor_compress_verify_and_decompress(tmp_path):
+    require("sz3")
+    args = _tensor_inputs(tmp_path)
+    prefix = str(tmp_path / "out" / "snap")
+    res = CliRunner().invoke(cli, ["tensor-compress", prefix, *args, "--codec", "sz3", "--verify"])
+    assert res.exit_code == 0, res.output
+    assert "plan       : matlog(xx,yy,zz,xy,xz,yz) + trace field + trace correction" in res.output
+    assert "verify     : PASS" in res.output
+    assert os.path.exists(prefix + ".tensor.json") and os.path.exists(prefix + ".verify.json")
+    res = CliRunner().invoke(cli, ["tensor-decompress", prefix + ".tensor.json", str(tmp_path / "rec")])
+    assert res.exit_code == 0, res.output
+    assert sorted(os.listdir(tmp_path / "rec")) == sorted(f"snap.tau_{c}.bin" for c in ("xx", "yy", "zz", "xy", "xz", "yz"))
+    res = CliRunner().invoke(cli, ["tensor-decompress", prefix + ".tensor.json", str(tmp_path / "recC"),
+                                   "--output", "conformation"])
+    assert res.exit_code == 0, res.output
+    assert os.path.exists(tmp_path / "recC" / "snap.C_xx.bin")
+
+
+def test_tensor_compress_json_output(tmp_path):
+    require("zfp")
+    res = CliRunner().invoke(cli, ["tensor-compress", str(tmp_path / "s"), *_tensor_inputs(tmp_path),
+                                   "--codec", "zfp", "--json"])
+    assert res.exit_code == 0, res.output
+    d = json.loads(res.stdout)
+    assert d["verify"] is None
+    assert [f["name"] for f in d["group"]["fields"]][-1] == "trace_u"
+    assert (d["group"]["model"], d["group"]["L2"], d["group"]["peterlin"]) == ("fene-p", 3600.0, "L2")
+    res = CliRunner().invoke(cli, ["tensor-compress", str(tmp_path / "s3"), *_tensor_inputs(tmp_path),
+                                   "--codec", "zfp", "--peterlin", "L2-3", "--json"])
+    assert json.loads(res.stdout)["group"]["peterlin"] == "L2-3"
+
+
+def test_tensor_compress_dry_run_writes_nothing(tmp_path):
+    require("sz3")
+    args = _tensor_inputs(tmp_path)
+    res = CliRunner().invoke(cli, ["tensor-compress", str(tmp_path / "out" / "s"), *args, "--codec", "sz3", "--dry-run"])
+    assert res.exit_code == 0, res.output
+    assert "psi_xx" in res.output and "dry run" in res.output
+    assert not os.path.exists(tmp_path / "out")
+
+
+def _drop(opt):
+    def f(args):
+        i = args.index(opt)
+        return args[:i] + args[i + 2:]
+    return f
+
+
+def _set(opt, value):
+    def f(args):
+        i = args.index(opt)
+        return args[:i + 1] + [value] + args[i + 2:]
+    return f
+
+
+def _add(*extra):
+    return lambda args: args + list(extra)
+
+
+@pytest.mark.parametrize("change,match", [
+    (_drop("--L2"), "needs --L2"),
+    (_set("--model", "oldroyd-b"), "--L2 and --peterlin only apply"),
+    (_drop("--modulus"), "modulus G > 0"),
+    (_add("--input", "conformation"), "only used with stress"),
+    (_set("--tol", "0"), "tol must be > 0"),
+    (_add("--no-trace-field"), "cannot be disabled"),
+    (_add("--no-matrix-log", "--no-trace-correction"), "trace correction"),
+    (_add("--diag-mode", "independent"), "has no effect"),
+    (_add("--comp", "ab=x"), "COMP=FILE"),
+    (_add("--comp", "xx=other"), "more than once"),
+])
+def test_tensor_compress_usage_errors_exit_2(tmp_path, change, match):
+    require("sz3")
+    args = change(_tensor_inputs(tmp_path))
+    res = CliRunner().invoke(cli, ["tensor-compress", str(tmp_path / "s"), *args, "--codec", "sz3"])
+    assert res.exit_code == 2, res.output
+    assert re.search(match, res.output), res.output
+    assert not os.path.exists(tmp_path / "s.tensor.json")
+
+
+def test_tensor_compress_size_mismatch_exits_1(tmp_path):
+    require("sz3")
+    args = _tensor_inputs(tmp_path)
+    i = args.index("--trailer-bytes")
+    args[i + 1] = "16"
+    res = CliRunner().invoke(cli, ["tensor-compress", str(tmp_path / "s"), *args, "--codec", "sz3"])
+    assert res.exit_code == 1
+    assert "bytes" in res.output
+
+
+def test_tensor_decompress_stress_output_of_conformation_group_exits_2(tmp_path):
+    require("sz3")
+    path = tmp_path / "xx.bin"
+    np.full(24, 2.0).tofile(path)
+    res = CliRunner().invoke(cli, ["tensor-compress", str(tmp_path / "s"), f"--comp=xx={path}", "--shape", "2", "3", "4",
+                                   "--dtype", "float64", "--input", "conformation", "--model", "oldroyd-b",
+                                   "--tol", "1e-3", "--codec", "sz3"])
+    assert res.exit_code == 0, res.output
+    res = CliRunner().invoke(cli, ["tensor-decompress", str(tmp_path / "s.tensor.json"), str(tmp_path / "r"),
+                                   "--output", "stress"])
+    assert res.exit_code == 2
+    assert not os.path.exists(tmp_path / "r")
+
+
+def test_cli_import_does_not_load_tensor_modules():
+    import subprocess
+    import sys
+
+    code = ("import sys, turbcompress.cli; "
+            "print(any(m in sys.modules for m in ('turbcompress.conformation', 'turbcompress.tensor_pipeline')))")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                         env={**os.environ, "PYTHONPATH": os.path.join(os.path.dirname(__file__), "..", "src")})
+    assert out.stdout.strip() == "False"

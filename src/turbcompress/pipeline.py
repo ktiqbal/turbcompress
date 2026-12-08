@@ -56,6 +56,43 @@ def read_field(
     return array
 
 
+def compress_array(
+    array: np.ndarray,
+    out_path: str,
+    codec: str,
+    mode: str,
+    param: float,
+    *,
+    order: str = "F",
+    source_checksum: str | None = None,
+    source_path: str | None = None,
+    ghost_cells: tuple[int, int, int] = (0, 0, 0),
+    notes: str | None = None,
+) -> FieldMetadata:
+    """Compress an in-memory array to out_path and write its sidecar."""
+    c = get_codec(codec)
+    compressed = c.compress(array, mode, param)
+
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    atomic_write_bytes(out_path, compressed)
+
+    meta = FieldMetadata(
+        shape=array.shape,
+        dtype=str(array.dtype),
+        codec=codec,
+        mode=mode,
+        param=param,
+        codec_version=c.version(),
+        order=order,
+        source_checksum=source_checksum,
+        source_path=source_path,
+        ghost_cells=ghost_cells,
+        notes=notes,
+    )
+    meta.to_json(metadata_path_for(out_path))
+    return meta
+
+
 def compress_file(
     in_path: str,
     out_path: str,
@@ -67,28 +104,16 @@ def compress_file(
     order: str = "F",
     ghost: tuple[int, ...] = (0, 0, 0),
 ) -> FieldMetadata:
-    c = get_codec(codec)
+    get_codec(codec)
     checksum = checksum_file(in_path)
     array = read_field(in_path, shape, dtype, order, ghost)
-    compressed = c.compress(array, mode, param)
-
-    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
-    atomic_write_bytes(out_path, compressed)
-
-    meta = FieldMetadata(
-        shape=array.shape,
-        dtype=dtype,
-        codec=codec,
-        mode=mode,
-        param=param,
-        codec_version=c.version(),
+    return compress_array(
+        array, out_path, codec, mode, param,
         order=order,
         source_checksum=checksum,
         source_path=os.path.abspath(in_path),
         ghost_cells=tuple(_ghost_for(ghost, 3)),
     )
-    meta.to_json(metadata_path_for(out_path))
-    return meta
 
 
 def decompress_file(

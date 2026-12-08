@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from turbcompress.metrics import (
+    RunningErrorStats,
     basic_error_stats,
     divergence,
     energy_spectrum,
@@ -151,3 +152,20 @@ def test_spectrum_rel_error_ignores_roundoff_shells_after_compression():
     report = spectrum_comparison_report(vel, dec, dx)
     assert report["spectrum_max_rel_error"] < 1e-3
     assert report["spectrum_mean_rel_error"] < 1e-3
+
+
+def test_running_error_stats_over_slabs_matches_whole_field():
+    rng = np.random.default_rng(0)
+    orig = rng.standard_normal((6, 5, 8)) * 10
+    dec = orig + rng.uniform(-0.1, 0.1, orig.shape)
+    orig[2, 3, 4] = 0.0
+    run = RunningErrorStats()
+    for k in range(0, 8, 3):
+        run.update(orig[..., k:k + 3], dec[..., k:k + 3])
+    whole = basic_error_stats(orig, dec)
+    got = run.result()
+    assert set(got) == set(whole)
+    for key in ("max_abs_error", "max_rel_error", "value_range", "max_abs_error_over_range"):
+        assert got[key] == whole[key], key
+    for key in ("rms_error", "mean_abs_error", "psnr_db"):
+        assert got[key] == pytest.approx(whole[key], rel=1e-12), key
