@@ -61,3 +61,6 @@ demo/out/
 
 # Old zfp_toolbox / sz3_toolbox, kept locally for reference only
 /archive/
+
+# Local copies of scripts/ made by setup.sh, edited per machine
+/run/

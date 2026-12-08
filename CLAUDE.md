@@ -33,11 +33,12 @@ The venv is `.venv/` at the repo root (package installed editable with all extra
 .venv/bin/python -m pytest tests/test_batch.py -q               # one file
 .venv/bin/python -m pytest "tests/test_pipeline.py::test_compress_file_writes_meta[sz3]" -q   # one test, one codec
 .venv/bin/pip install -e ".[all,dev]"                           # reinstall after pyproject changes
+bash setup.sh                    # create .venv, install editable, copy missing scripts/*.sh into run/
 .venv/bin/turbcompress --help    # compress, decompress, verify, sweep, batch-compress, batch-decompress, info, benchmark
 bash demo/run_demo.sh            # end-to-end smoke run on synthetic data (writes demo/data, demo/out)
 ```
 
-No linter/formatter is configured. Real DNS data lives outside the repo (`dns_test.toml` reads `${TURB_DATA}`); do not run compression on it unless asked -- use `--dry-run`.
+`scripts/` holds tracked example driver scripts; users edit and run the untracked copies in `run/` (git-ignored). Change the examples in `scripts/`, never in `run/`. No linter/formatter is configured. Real DNS data lives outside the repo (`dns_test.toml` reads `${TURB_DATA}`); do not run compression on it unless asked -- use `--dry-run`.
 
 ## Architecture
 

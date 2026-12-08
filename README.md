@@ -13,12 +13,13 @@ Codecs: [zfp](https://github.com/LLNL/zfp) (via `zfpy`) and [SZ3](https://github
 
 ## Install
 
-Needs Python >= 3.11. Everything is installed into a `.venv/` inside the clone (git-ignored).
+Needs Python >= 3.11. `setup.sh` installs everything into a `.venv/` inside the clone and copies
+the example driver scripts from `scripts/` into `run/` (both git-ignored). It is safe to re-run;
+it never overwrites files already in `run/`.
 
 ```bash
 git clone <repo-url> algorithms && cd algorithms
-python3 -m venv .venv
-.venv/bin/pip install -e ".[all,dev]"     # or ".[zfp]" / ".[sz3]" for one codec
+bash setup.sh                             # or `bash setup.sh zfp` / `bash setup.sh sz3` for one codec
 .venv/bin/python -m pytest -q             # a few seconds
 bash demo/run_demo.sh                     # optional end-to-end check on synthetic data
 ```
@@ -119,8 +120,10 @@ Outputs:
 - batch-decompress refuses to overwrite the original source file, and refuses to run if two inputs
   (e.g. `foo.bin.zfp` and `foo.bin.sz3`) would write the same output; pick one with `--pattern '*.zfp'`.
 
-`scripts/batch_zfp.sh` and `scripts/batch_unzfp.sh` wrap batch-compress / batch-decompress with zfp
-settings fixed at the top of each script (shape, mode, param, workers); edit them for your data.
+`scripts/batch_zfp.sh` and `scripts/batch_unzfp.sh` are example drivers that wrap batch-compress /
+batch-decompress with zfp settings fixed at the top of each script (shape, mode, param, workers).
+Edit and run the copies in `run/` (e.g. `run/batch_zfp.sh DATA_DIR OUT_DIR --dry-run`), so
+`scripts/` stays unmodified.
 
 ## Parameter sweeps over many files (`benchmark`)
 
