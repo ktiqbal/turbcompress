@@ -9,6 +9,7 @@ from turbcompress.codecs import (
     codec_names,
     extension,
     get_codec,
+    has_absolute_bound,
 )
 
 from .conftest import require
@@ -162,3 +163,10 @@ def test_sz3_error_direction(sz3):
 def test_sz3_version_is_installed_pysz(sz3):
     from importlib.metadata import version
     assert sz3.version() == version("pysz")
+
+
+@pytest.mark.parametrize("name, bounded", [("zfp", {"fixed_accuracy"}), ("sz3", {"abs"})])
+def test_has_absolute_bound(name, bounded):
+    require(name)
+    for mode in get_codec(name).MODES:
+        assert has_absolute_bound(name, mode) == (mode in bounded)

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from multiprocessing import Pool
 from typing import Callable, Optional, Sequence, Union
 
-from .codecs import CodecUnavailable, codec_names, extension, get_codec
+from .codecs import CodecUnavailable, codec_names, extension, get_codec, has_absolute_bound
 from .manifest import Manifest, ManifestEntry
 from .metadata import FieldMetadata, metadata_path_for
 from .pipeline import compress_file, decompress_bytes, decompress_file, read_field
@@ -116,6 +116,17 @@ def output_clashes(files: Sequence[str], output_dir: str) -> dict[str, list[str]
     return {out: ins for out, ins in by_out.items() if len(ins) > 1}
 
 
+def check_delete_allowed(codec: str, mode: str, ghost: Sequence[int]) -> None:
+    """Raise ValueError unless deleting sources after compression is allowed for these settings."""
+    if not has_absolute_bound(codec, mode):
+        raise ValueError(
+            f"--delete needs a mode with an absolute error bound to check against; "
+            f"{codec} {mode} has none (use {', '.join(get_codec(codec).ABSOLUTE_BOUND_MODES)})"
+        )
+    if any(ghost):
+        raise ValueError("--delete cannot be used with --ghost: the stripped ghost cells would be lost")
+
+
 def _installed_codecs() -> list[str]:
     names = []
     for c in codec_names():
@@ -133,7 +144,7 @@ def _installed_codecs() -> list[str]:
 
 
 def _compress_one(args: tuple) -> dict:
-    (in_path, out_path, shape, dtype, codec, mode, param, order, ghost, compute_error) = args
+    (in_path, out_path, shape, dtype, codec, mode, param, order, ghost, compute_error, delete) = args
     result = {
         "source_file": in_path,
         "compressed_file": out_path,
@@ -142,11 +153,13 @@ def _compress_one(args: tuple) -> dict:
         "compressed_bytes": None,
         "compression_ratio": None,
         "max_abs_error": None,
+        "source_deleted": False,
         "status": "ok",
         "error": None,
     }
     # keep going past a bad file; the caller records the failure
     try:
+        before = os.stat(in_path)
         meta = compress_file(in_path, out_path, shape, dtype, codec, mode, param, order, ghost)
         result["original_bytes"] = os.path.getsize(in_path)
         result["compressed_bytes"] = os.path.getsize(out_path)
@@ -157,6 +170,17 @@ def _compress_one(args: tuple) -> dict:
             with open(out_path, "rb") as f:
                 dec = decompress_bytes(f.read(), meta)
             result["max_abs_error"] = float(np.abs(orig - dec).max())
+        if delete:
+            # `not <=` so that a NaN error also keeps the source
+            if not result["max_abs_error"] <= param:
+                raise ValueError(
+                    f"max_abs_error {result['max_abs_error']} exceeds the tolerance {param}; source kept"
+                )
+            after = os.stat(in_path)
+            if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+                raise ValueError("source changed while it was being compressed; source kept")
+            os.remove(in_path)
+            result["source_deleted"] = True
     except Exception as e:
         result["status"] = "failed"
         result["error"] = f"{type(e).__name__}: {e}"
@@ -207,6 +231,10 @@ class BatchResult:
         return [os.path.basename(r["source_file"]) for r in self.results if r["status"] != "ok"]
 
     @property
+    def n_deleted(self) -> int:
+        return sum(1 for r in self.results if r.get("source_deleted"))
+
+    @property
     def total_original(self) -> int:
         return sum(r["original_bytes"] or 0 for r in self.results if r["status"] == "ok")
 
@@ -248,29 +276,40 @@ def batch_compress(
     limit: Optional[int] = None,
     selection: Optional[Selection] = None,
     progress: Optional[Callable[[dict], None]] = None,
+    log_dir: Optional[str] = None,
+    delete: bool = False,
 ) -> BatchResult:
     """Compress the selected files in input_dir, continuing past failed files.
 
-    output_dir defaults to <input_dir>/<codec>-compressed and manifest_path to
-    <output_dir>/manifest.csv (appended to, one row per file as it finishes).
-    Each run also writes <output_dir>/run_<timestamp>.txt (see RunLog).
-    `progress`, if given, is called with each per-file result dict.
+    output_dir defaults to <input_dir>/<codec>-compressed, log_dir to output_dir and
+    manifest_path to <log_dir>/manifest.csv (appended to, one row per file as it
+    finishes). Each run also writes <log_dir>/run_<timestamp>.txt (see RunLog).
+    With delete, each source is removed once its compressed file, read back from
+    disk, is within the error bound and the source is unchanged; this needs an
+    absolute-bound mode and no ghost cells (check_delete_allowed) and implies
+    compute_error. `progress`, if given, is called with each per-file result dict.
     """
     codec_version = get_codec(codec).version()  # fails early if not installed
+    if delete:
+        check_delete_allowed(codec, mode, ghost)
+        compute_error = True
     if selection is None:
         selection = select_files(input_dir, pattern, field_regex, limit)
     if output_dir is None:
         output_dir = default_compress_dir(input_dir, codec)
+    if log_dir is None:
+        log_dir = output_dir
     if manifest_path is None:
-        manifest_path = os.path.join(output_dir, "manifest.csv")
+        manifest_path = os.path.join(log_dir, "manifest.csv")
     # fail before writing anything if the manifest can't be appended to
     Manifest.check_header(manifest_path)
     os.makedirs(output_dir, exist_ok=True)
 
-    log = RunLog(output_dir, "compress")
+    log = RunLog(log_dir, "compress")
     log.header({
         "input_dir": os.path.abspath(input_dir),
         "output_dir": os.path.abspath(output_dir),
+        "log_dir": os.path.abspath(log_dir),
         "pattern": pattern,
         "field_regex": field_regex or "none",
         "skipped": " ".join(selection.skipped) or "none",
@@ -284,20 +323,21 @@ def batch_compress(
         "ghost": " ".join(map(str, ghost)),
         "workers": n_workers,
         "compute_error": compute_error,
+        "delete_source": delete,
         "manifest": os.path.abspath(manifest_path),
         "n_files": len(selection.files),
     }, codecs=[codec])
 
     job_args = [
         (p, os.path.join(output_dir, os.path.basename(p) + extension(codec)),
-         shape, dtype, codec, mode, param, order, ghost, compute_error)
+         shape, dtype, codec, mode, param, order, ghost, compute_error, delete)
         for p in selection.files
     ]
     out = BatchResult(selection, output_dir, log.path, manifest_path)
     for r in _run_jobs(_compress_one, job_args, n_workers):
         out.results.append(r)
         log.row(os.path.basename(r["source_file"]), r["status"],
-                r["original_bytes"], r["compressed_bytes"], r["error"])
+                r["original_bytes"], r["compressed_bytes"], r["error"], deleted=r["source_deleted"])
         Manifest.append_row(manifest_path, ManifestEntry(
             source_file=os.path.abspath(r["source_file"]),
             compressed_file=os.path.abspath(r["compressed_file"]),
@@ -315,7 +355,8 @@ def batch_compress(
         ))
         if progress:
             progress(r)
-    log.summary(len(out.results), out.failed, out.total_original, out.total_compressed)
+    log.summary(len(out.results), out.failed, out.total_original, out.total_compressed,
+                n_deleted=out.n_deleted if delete else None)
     return out
 
 
@@ -328,6 +369,7 @@ def batch_decompress(
     limit: Optional[int] = None,
     selection: Optional[Selection] = None,
     progress: Optional[Callable[[dict], None]] = None,
+    log_dir: Optional[str] = None,
 ) -> BatchResult:
     """Decompress the selected files, continuing past failed files.
 
@@ -336,7 +378,8 @@ def batch_decompress(
     extension. A file whose output would overwrite the original source (sidecar
     source_path) is refused and recorded as failed; if two inputs would write the
     same output, nothing runs and ValueError is raised.
-    Each run writes <output_dir>/run_<timestamp>.txt (see RunLog).
+    Each run writes <log_dir>/run_<timestamp>.txt (see RunLog); log_dir defaults
+    to output_dir.
     """
     if selection is None:
         selection = select_files(input_dir, pattern, field_regex, limit)
@@ -352,10 +395,11 @@ def batch_decompress(
         )
     os.makedirs(output_dir, exist_ok=True)
 
-    log = RunLog(output_dir, "decompress")
+    log = RunLog(log_dir or output_dir, "decompress")
     log.header({
         "input_dir": os.path.abspath(input_dir),
         "output_dir": os.path.abspath(output_dir),
+        "log_dir": os.path.abspath(log_dir or output_dir),
         "pattern": patterns_str(pattern),
         "field_regex": field_regex or "none",
         "skipped": " ".join(selection.skipped) or "none",

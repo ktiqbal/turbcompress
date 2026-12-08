@@ -28,11 +28,22 @@ def expected_nbytes(shape: tuple[int, ...], dtype: str) -> int:
 
 
 def atomic_write_bytes(path: str, data: bytes) -> None:
-    """Write via a temp file + rename, so an interrupted write never leaves a truncated file."""
+    """Write via a temp file + rename, so an interrupted write never leaves a truncated file.
+
+    The data and the rename are fsynced, so the file survives a crash once this returns
+    (batch-compress --delete relies on that before removing the source).
+    """
     tmp = path + ".tmp"
     with open(tmp, "wb") as f:
         f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, path)
+    dir_fd = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
 
 
 def write_raw_binary(path: str, array: np.ndarray, order: str = "F") -> None:

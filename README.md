@@ -72,6 +72,9 @@ DATA=/path/to/run/data
 $tc batch-compress $DATA --codec zfp --shape 256 256 256 --param 1e-3 --limit all --dry-run
 $tc batch-compress $DATA --codec zfp --shape 256 256 256 --param 1e-3 --limit all --compute-error --workers 8
 
+# compress in place, logs elsewhere, deleting each source once its .zfp passes the check
+$tc batch-compress $DATA $DATA --codec zfp --shape 256 256 256 --param 1e-3 --limit all --log-dir logs/run1 --delete
+
 # decompress (each file's codec, shape and order come from its sidecar)
 $tc batch-decompress $DATA/zfp-compressed --limit all
 
@@ -84,6 +87,16 @@ $tc sweep  $DATA/u_fld_0001000.bin --codec zfp --mode fixed_rate --values 4 --va
 ```
 
 Batch commands process only the first 3 files unless given `--limit N` or `--limit all`.
+`--log-dir DIR` (batch-compress, batch-decompress) puts the run log, and batch-compress's default
+manifest, in DIR instead of OUTPUT_DIR; OUTPUT_DIR may be INPUT_DIR itself.
+
+`batch-compress --delete` removes each source file after its compressed file is read back from
+disk and decompresses within `--param`, and only if the source did not change during the run
+(writes are fsynced first). It needs a mode with an absolute bound (zfp `fixed_accuracy`, SZ3
+`abs`), refuses `--ghost` (the stripped cells would be lost) and implies `--compute-error`. A
+file that fails the check keeps its source and counts as failed (exit 1); the run log marks each
+deleted source with `ok deleted`. Try a directory without `--delete` and check it first: the
+deletion cannot be undone.
 `verify` exits 1 if `max_abs_error` exceeds `--threshold`.
 
 `verify --check-spectrum --dx DX DY DZ` also compares the original and reconstructed field's
@@ -99,9 +112,9 @@ Outputs:
   codec, codec version, mode, param, ghost cells, source checksum and path). Decompression needs
   the sidecar.
 - Default output dirs: `INPUT_DIR/<codec>-compressed/` and `INPUT_DIR/decompressed/`.
-- Each batch run writes `OUTPUT_DIR/run_<timestamp>.txt` (settings, versions, one line per file,
+- Each batch run writes `LOG_DIR/run_<timestamp>.txt` (settings, versions, one line per file,
   summary; a log without a final `status:` line was interrupted). batch-compress also appends to
-  `OUTPUT_DIR/manifest.csv`, linked to the log by `run_id`; `--compute-error` adds each file's
+  `LOG_DIR/manifest.csv`, linked to the log by `run_id`; `--compute-error` adds each file's
   `max_abs_error` to it.
 - batch-decompress refuses to overwrite the original source file, and refuses to run if two inputs
   (e.g. `foo.bin.zfp` and `foo.bin.sz3`) would write the same output; pick one with `--pattern '*.zfp'`.

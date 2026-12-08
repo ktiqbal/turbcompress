@@ -1,6 +1,7 @@
 """Codec registry.
 
 Each codec is a module turbcompress.codecs.<name> exposing MODES, DEFAULT_MODE,
+ABSOLUTE_BOUND_MODES (modes whose param is a guaranteed max absolute error),
 compress(array, mode, param) -> bytes, decompress(data, shape, dtype) -> ndarray,
 version() -> str and error_grows_with_param(mode) -> bool. Modules are imported
 on first use, so a codec whose library is not installed only fails when used.
@@ -45,6 +46,10 @@ def check_mode(name: str, mode: str) -> None:
     modes = get_codec(name).MODES
     if mode not in modes:
         raise ValueError(f"{name} has no mode {mode!r}; choose from {', '.join(modes)}")
+
+
+def has_absolute_bound(name: str, mode: str) -> bool:
+    return mode in get_codec(name).ABSOLUTE_BOUND_MODES
 
 
 def _check_name(name: str) -> None:

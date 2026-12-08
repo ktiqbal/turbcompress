@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import asdict, dataclass, fields
 from typing import Literal, Optional
+
+from .io import atomic_write_bytes
 
 
 @dataclass
@@ -24,10 +25,7 @@ class FieldMetadata:
         d = asdict(self)
         d["shape"] = list(d["shape"])
         d["ghost_cells"] = list(d["ghost_cells"])
-        # temp file + rename, so a sidecar is never left half-written
-        with open(path + ".tmp", "w") as f:
-            json.dump(d, f, indent=2)
-        os.replace(path + ".tmp", path)
+        atomic_write_bytes(path, json.dumps(d, indent=2).encode())
 
     @classmethod
     def from_json(cls, path: str) -> "FieldMetadata":

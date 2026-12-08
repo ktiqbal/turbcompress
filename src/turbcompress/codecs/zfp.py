@@ -7,6 +7,7 @@ import zfpy
 
 MODES = ("fixed_accuracy", "fixed_rate", "fixed_precision")
 DEFAULT_MODE = "fixed_accuracy"
+ABSOLUTE_BOUND_MODES = ("fixed_accuracy",)
 
 
 def compress(array: np.ndarray, mode: str, param: float) -> bytes:

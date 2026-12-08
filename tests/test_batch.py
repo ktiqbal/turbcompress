@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from click.testing import CliRunner
 
+import turbcompress.batch
 from turbcompress.batch import batch_compress, batch_decompress, select_files
 from turbcompress.codecs import get_codec
 from turbcompress.cli import cli
@@ -109,6 +110,7 @@ def test_batch_compress_keeps_going_and_records(data_dir, tmp_path, codec):
         + [f"vex_fld_{i:04d}.bin{codec.ext}.meta.json" for i in range(5)]
         + ["manifest.csv", os.path.basename(res.log_path)]
     )  # no .tmp leftovers, nothing for the failed file
+    assert all(os.path.exists(r["source_file"]) for r in res.results)  # nothing deleted without delete=True
 
     log = _log(out)
     assert "vey_fld_0000.bin - - - FAILED: ValueError" in log
@@ -423,3 +425,143 @@ def test_cli_mode_must_belong_to_codec(data_dir):
     assert r.exit_code == 2
     assert "fixed_accuracy" in r.output
     assert not os.path.exists(os.path.join(data_dir, "zfp-compressed"))
+
+
+# ---------------------------------------------------------------------------
+# log_dir
+# ---------------------------------------------------------------------------
+
+
+def test_log_dir_holds_log_and_manifest_in_place(data_dir, tmp_path, codec):
+    logs = str(tmp_path / "logs")
+    before = set(os.listdir(data_dir))
+    res = batch_compress(data_dir, data_dir, SHAPE, "float32", codec.name, codec.mode, codec.loose,
+                         log_dir=logs, limit=2)
+    assert res.failed == []
+    assert set(os.listdir(data_dir)) - before == {
+        f"vex_fld_{i:04d}.bin{codec.ext}{m}" for i in range(2) for m in ("", ".meta.json")}
+    assert sorted(os.listdir(logs)) == ["manifest.csv", os.path.basename(res.log_path)]
+    assert res.manifest_path == os.path.join(logs, "manifest.csv")
+    assert f"log_dir:          {logs}" in _log(logs)
+
+
+def test_explicit_manifest_overrides_log_dir(data_dir, tmp_path):
+    manifest = str(tmp_path / "m.csv")
+    batch_compress(data_dir, str(tmp_path / "out"), SHAPE, "float32", "zfp", "fixed_accuracy", 1e-3,
+                   log_dir=str(tmp_path / "logs"), manifest_path=manifest, limit=1)
+    assert os.path.exists(manifest)
+    assert not os.path.exists(tmp_path / "logs" / "manifest.csv")
+
+
+def test_batch_decompress_log_dir(data_dir, tmp_path):
+    comp, dec, logs = (str(tmp_path / n) for n in ("c", "d", "logs"))
+    batch_compress(data_dir, comp, SHAPE, "float32", "zfp", "fixed_accuracy", 1e-3, limit=2)
+    res = batch_decompress(comp, dec, log_dir=logs)
+    assert res.failed == []
+    assert sorted(os.listdir(dec)) == ["vex_fld_0000.bin", "vex_fld_0001.bin"]
+    assert os.listdir(logs) == [os.path.basename(res.log_path)]
+
+
+def test_cli_log_dir(data_dir, tmp_path):
+    comp, dec, logs = (tmp_path / n for n in ("c", "d", "logs"))
+    r = _bc(data_dir, comp, "--limit", "2", "--log-dir", logs / "comp")
+    assert r.exit_code == 0, r.output
+    assert not glob.glob(str(comp / "run_*.txt")) and not (comp / "manifest.csv").exists()
+    assert (logs / "comp" / "manifest.csv").exists() and glob.glob(str(logs / "comp" / "run_*.txt"))
+    r = _invoke("batch-decompress", comp, dec, "--log-dir", logs / "dec")
+    assert r.exit_code == 0, r.output
+    assert not glob.glob(str(dec / "run_*.txt")) and glob.glob(str(logs / "dec" / "run_*.txt"))
+
+
+# ---------------------------------------------------------------------------
+# delete
+# ---------------------------------------------------------------------------
+
+
+def test_delete_removes_only_verified_sources(data_dir, tmp_path, codec):
+    originals = {i: np.fromfile(os.path.join(data_dir, f"vex_fld_{i:04d}.bin"), np.float32) for i in range(5)}
+    logs = str(tmp_path / "logs")
+    res = batch_compress(data_dir, data_dir, SHAPE, "float32", codec.name, codec.mode, codec.loose,
+                         log_dir=logs, delete=True)
+
+    assert res.failed == ["vey_fld_0000.bin"]
+    assert res.n_deleted == 5
+    left = sorted(f for f in os.listdir(data_dir) if not f.endswith((codec.ext, ".meta.json")))
+    assert left == ["dir_fld_1.bin", "fld_u.bin", "grid.bin", "vey_fld_0000.bin"]
+
+    dec = batch_decompress(data_dir, str(tmp_path / "dec"))
+    assert dec.failed == []
+    for i, orig in originals.items():
+        rec = np.fromfile(tmp_path / "dec" / f"vex_fld_{i:04d}.bin", np.float32)
+        assert np.abs(rec - orig).max() <= codec.loose
+
+    log = _log(logs)
+    assert sum(line.endswith(" ok deleted") for line in log.splitlines()) == 5
+    assert "sources_deleted:  5" in log
+    assert "delete_source:    True" in log
+    assert all(e.max_abs_error is not None for e in Manifest.load(res.manifest_path).entries[:5])
+
+
+def test_delete_keeps_source_when_error_exceeds_bound(data_dir, tmp_path, monkeypatch):
+    real = turbcompress.batch.decompress_bytes
+    monkeypatch.setattr(turbcompress.batch, "decompress_bytes", lambda data, meta: real(data, meta) + 2e-3)
+    sel = select_files(data_dir, "vex_fld_0000.bin")
+    res = batch_compress(data_dir, str(tmp_path / "out"), SHAPE, "float32", "zfp", "fixed_accuracy", 1e-3,
+                         selection=sel, delete=True)
+    assert res.failed == ["vex_fld_0000.bin"] and res.n_deleted == 0
+    assert "exceeds the tolerance" in res.results[0]["error"]
+    assert os.path.exists(os.path.join(data_dir, "vex_fld_0000.bin"))
+
+
+def test_delete_keeps_source_that_changed_during_compression(data_dir, tmp_path, monkeypatch):
+    real = turbcompress.batch.compress_file
+
+    def compress_then_modify(in_path, *args):
+        meta = real(in_path, *args)
+        st = os.stat(in_path)
+        os.utime(in_path, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+        return meta
+
+    monkeypatch.setattr(turbcompress.batch, "compress_file", compress_then_modify)
+    sel = select_files(data_dir, "vex_fld_0000.bin")
+    res = batch_compress(data_dir, str(tmp_path / "out"), SHAPE, "float32", "zfp", "fixed_accuracy", 1e-3,
+                         selection=sel, delete=True)
+    assert res.failed == ["vex_fld_0000.bin"] and res.n_deleted == 0
+    assert "source changed" in res.results[0]["error"]
+    assert os.path.exists(os.path.join(data_dir, "vex_fld_0000.bin"))
+
+
+@pytest.mark.parametrize("codec_name, mode, ghost", [
+    ("zfp", "fixed_rate", (0, 0, 0)),
+    ("sz3", "rel", (0, 0, 0)),
+    ("zfp", "fixed_accuracy", (1, 0, 0)),
+])
+def test_delete_rejected_before_writing(data_dir, tmp_path, codec_name, mode, ghost):
+    require(codec_name)
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="--delete"):
+        batch_compress(data_dir, str(out), SHAPE, "float32", codec_name, mode, 1e-3, ghost=ghost, delete=True)
+    assert not out.exists()
+
+    for extra in ((), ("--dry-run",)):
+        r = _invoke("batch-compress", data_dir, out, "--codec", codec_name, "--mode", mode, "--shape", 8, 8, 8,
+                    "--param", "1e-3", "--ghost", *ghost, "--delete", *extra)
+        assert r.exit_code == 2, r.output
+        assert "--delete" in r.output
+        assert not out.exists()
+    assert len([f for f in os.listdir(data_dir) if f.startswith("vex_")]) == 5
+
+
+def test_cli_delete_dry_run_then_run(data_dir, tmp_path):
+    logs = tmp_path / "logs"
+    r = _bc(data_dir, data_dir, "--limit", "2", "--log-dir", logs, "--delete", "--dry-run")
+    assert r.exit_code == 0, r.output
+    assert "2 source file(s) would be deleted after verification" in r.output
+    assert os.path.exists(os.path.join(data_dir, "vex_fld_0000.bin")) and not logs.exists()
+
+    r = _bc(data_dir, data_dir, "--limit", "2", "--log-dir", logs, "--delete")
+    assert r.exit_code == 0, r.output
+    assert "sources deleted  : 2" in r.output
+    assert not os.path.exists(os.path.join(data_dir, "vex_fld_0000.bin"))
+    assert not os.path.exists(os.path.join(data_dir, "vex_fld_0001.bin"))
+    assert os.path.exists(os.path.join(data_dir, "vex_fld_0002.bin"))

@@ -151,6 +151,10 @@ _dry_run_opt = click.option(
     help="List the files that would be processed / skipped and exit; writes nothing.",
 )
 _workers_opt = click.option("--workers", default=1, show_default=True, type=click.IntRange(min=1))
+_log_dir_opt = click.option(
+    "--log-dir", default=None,
+    help="Directory for run_<timestamp>.txt (and batch-compress's default manifest) [default: OUTPUT_DIR].",
+)
 
 
 def _resolve_mode(codec, mode):
@@ -364,7 +368,8 @@ def _echo_progress(r, from_key, to_key):
     name = os.path.basename(r["source_file"])
     if r["status"] == "ok":
         ratio = r["compressed_bytes"] and r["original_bytes"] / r["compressed_bytes"]
-        click.echo(f"  ok      {name}  {r[from_key]:,} -> {r[to_key]:,} bytes  ({ratio:.2f}x)")
+        deleted = "  source deleted" if r.get("source_deleted") else ""
+        click.echo(f"  ok      {name}  {r[from_key]:,} -> {r[to_key]:,} bytes  ({ratio:.2f}x){deleted}")
     else:
         click.echo(f"  FAILED  {name}: {r['error']}", err=True)
 
@@ -377,7 +382,7 @@ def _decompress_progress(r):
     _echo_progress(r, "compressed_bytes", "original_bytes")
 
 
-def _echo_summary(res):
+def _echo_summary(res, delete=False):
     n = len(res.results)
     click.echo("\n=== batch summary ===")
     click.echo(f"files ok         : {n - len(res.failed)} / {n}")
@@ -385,6 +390,8 @@ def _echo_summary(res):
         click.echo(f"original total   : {res.total_original:,} bytes")
         click.echo(f"compressed total : {res.total_compressed:,} bytes")
         click.echo(f"overall ratio    : {res.total_original / res.total_compressed:.2f}x")
+    if delete:
+        click.echo(f"sources deleted  : {res.n_deleted}")
     click.echo(f"run log          : {res.log_path}")
     if res.manifest_path:
         click.echo(f"manifest         : {res.manifest_path}")
@@ -411,25 +418,37 @@ def _echo_summary(res):
 @_limit_opt
 @_dry_run_opt
 @_workers_opt
-@click.option("--manifest", "manifest_path", default=None, help="Manifest CSV to append to (default: OUTPUT_DIR/manifest.csv).")
+@click.option("--manifest", "manifest_path", default=None, help="Manifest CSV to append to (default: LOG_DIR/manifest.csv).")
 @click.option("--compute-error", is_flag=True, default=False, help="Compute max_abs_error per file (slower).")
 @click.option("--ghost", nargs=3, type=int, default=(0, 0, 0), show_default=True, metavar="GX GY GZ", help="Ghost cell widths to strip before compression.")
+@_log_dir_opt
+@click.option("--delete", is_flag=True, default=False,
+              help="Delete each source file once its compressed file, read back from disk, meets the error "
+                   "bound. Needs a mode with an absolute bound (zfp fixed_accuracy, sz3 abs) and no --ghost; "
+                   "implies --compute-error.")
 def batch_compress(input_dir, output_dir, codec, shape, dtype, order, mode, param, pattern, field_regex,
-                   limit, dry_run, workers, manifest_path, compute_error, ghost):
+                   limit, dry_run, workers, manifest_path, compute_error, ghost, log_dir, delete):
     """Compress the field files in INPUT_DIR matching --pattern and --field-regex.
 
-    OUTPUT_DIR defaults to INPUT_DIR/<codec>-compressed. Only the first --limit
-    files (default 3) are compressed; pass --limit all for every file. Each run
-    writes OUTPUT_DIR/run_<timestamp>.txt and appends to the manifest. A failing
-    file is recorded and the run continues; the exit code is 1 if any failed.
+    OUTPUT_DIR defaults to INPUT_DIR/<codec>-compressed and may be INPUT_DIR
+    itself. Only the first --limit files (default 3) are compressed; pass --limit
+    all for every file. Each run writes LOG_DIR/run_<timestamp>.txt and appends to
+    the manifest. A failing file is recorded and the run continues; the exit code
+    is 1 if any failed. With --delete a file whose check fails keeps its source.
     """
     from .batch import batch_compress as _batch_compress
-    from .batch import default_compress_dir
+    from .batch import check_delete_allowed, default_compress_dir
     from .io import expected_nbytes
 
     mode = _resolve_mode(codec, mode)
+    if delete:
+        try:
+            check_delete_allowed(codec, mode, ghost)
+        except ValueError as e:
+            raise click.UsageError(str(e))
     sel = _select(input_dir, pattern, field_regex, limit)
     out_dir = output_dir or default_compress_dir(input_dir, codec)
+    log_dir = log_dir or out_dir
 
     def header():
         click.echo(f"input dir   : {input_dir}")
@@ -437,11 +456,14 @@ def batch_compress(input_dir, output_dir, codec, shape, dtype, order, mode, para
         click.echo(f"limit       : {sel.limit_str(limit)}")
         click.echo(f"shape       : {' '.join(map(str, shape))}   dtype: {dtype}   order: {order}")
         click.echo(f"codec       : {codec} {mode} / {param}")
+        if delete:
+            click.echo("delete      : each source is removed once its compressed file passes the check")
 
     if dry_run:
-        click.echo("dry run: nothing will be compressed or written")
+        click.echo("dry run: nothing will be compressed, written or deleted")
         header()
         _echo_out_dir(out_dir)
+        click.echo(f"log dir     : {log_dir}")
         expected = expected_nbytes(shape, dtype)
         notes = {}
         for p in sel.files:
@@ -453,12 +475,15 @@ def batch_compress(input_dir, output_dir, codec, shape, dtype, order, mode, para
                 remarks.append(f"existing {extension(codec)} would be overwritten")
             notes[p] = "; ".join(remarks)
         _echo_selection_lists(sel, limit, notes)
+        if delete:
+            click.echo(f"{len(sel.files)} source file(s) would be deleted after verification")
         return
 
     if sel.skipped:
         click.echo(f"warning: skipping {len(sel.skipped)} matched name(s) that are not regular files matching --field-regex: {' '.join(sel.skipped)}", err=True)
     header()
-    click.echo(f"output dir  : {out_dir}\n")
+    click.echo(f"output dir  : {out_dir}")
+    click.echo(f"log dir     : {log_dir}\n")
     try:
         res = _batch_compress(
             input_dir, out_dir,
@@ -466,10 +491,11 @@ def batch_compress(input_dir, output_dir, codec, shape, dtype, order, mode, para
             pattern=pattern, n_workers=workers, manifest_path=manifest_path,
             compute_error=compute_error, order=order, ghost=tuple(ghost),
             field_regex=field_regex, limit=limit, selection=sel, progress=_compress_progress,
+            log_dir=log_dir, delete=delete,
         )
     except ValueError as e:  # e.g. incompatible existing manifest
         raise click.ClickException(str(e))
-    _echo_summary(res)
+    _echo_summary(res, delete)
     if res.failed:
         sys.exit(1)
 
@@ -488,14 +514,15 @@ def batch_compress(input_dir, output_dir, codec, shape, dtype, order, mode, para
 @_limit_opt
 @_dry_run_opt
 @_workers_opt
-def batch_decompress(input_dir, output_dir, pattern, field_regex, limit, dry_run, workers):
+@_log_dir_opt
+def batch_decompress(input_dir, output_dir, pattern, field_regex, limit, dry_run, workers, log_dir):
     """Decompress the compressed files in INPUT_DIR matching --pattern and --field-regex.
 
     Each file's codec is read from its sidecar, so a directory may mix codecs.
     OUTPUT_DIR defaults to INPUT_DIR/decompressed. Only the first --limit files
     (default 3) are decompressed; pass --limit all for every file. A file whose
     output would overwrite its original raw source is refused. Each run writes
-    OUTPUT_DIR/run_<timestamp>.txt; the exit code is 1 if any file failed.
+    LOG_DIR/run_<timestamp>.txt; the exit code is 1 if any file failed.
     """
     from .batch import batch_decompress as _batch_decompress
     from .batch import decompressed_path, default_decompress_dir, output_clashes, patterns_str
@@ -513,6 +540,7 @@ def batch_decompress(input_dir, output_dir, pattern, field_regex, limit, dry_run
         click.echo("dry run: nothing will be decompressed or written")
         header()
         _echo_out_dir(out_dir)
+        click.echo(f"log dir     : {log_dir or out_dir}")
         notes = {}
         clashes = output_clashes(sel.files, out_dir)
         for p in sel.files:
@@ -541,11 +569,13 @@ def batch_decompress(input_dir, output_dir, pattern, field_regex, limit, dry_run
     if sel.skipped:
         click.echo(f"warning: skipping {len(sel.skipped)} matched name(s) that are not regular files matching --field-regex: {' '.join(sel.skipped)}", err=True)
     header()
-    click.echo(f"output dir  : {out_dir}\n")
+    click.echo(f"output dir  : {out_dir}")
+    click.echo(f"log dir     : {log_dir or out_dir}\n")
     try:
         res = _batch_decompress(
             input_dir, out_dir, pattern=pattern, n_workers=workers,
             field_regex=field_regex, limit=limit, selection=sel, progress=_decompress_progress,
+            log_dir=log_dir,
         )
     except ValueError as e:  # e.g. foo.bin.zfp and foo.bin.sz3 both selected
         raise click.ClickException(str(e))

@@ -71,16 +71,27 @@ class RunLog:
         orig: Optional[int] = None,
         comp: Optional[int] = None,
         error: Optional[str] = None,
+        deleted: bool = False,
     ) -> None:
         if status == "ok":
             ratio = f"{orig / comp:.4f}" if orig and comp else "-"
-            self._write(f"{name} {orig if orig is not None else '-'} {comp if comp is not None else '-'} {ratio} ok")
+            self._write(
+                f"{name} {orig if orig is not None else '-'} {comp if comp is not None else '-'} {ratio} ok"
+                + (" deleted" if deleted else "")
+            )
         else:
             # keep the whole error on one line so each file stays one row
             msg = " ".join(str(error).split())
             self._write(f"{name} - - - FAILED: {msg}")
 
-    def summary(self, n_files: int, failed: list[str], total_orig: int, total_comp: int) -> None:
+    def summary(
+        self,
+        n_files: int,
+        failed: list[str],
+        total_orig: int,
+        total_comp: int,
+        n_deleted: Optional[int] = None,
+    ) -> None:
         self._write()
         self._write("# summary")
         self._write(f"{'end:':<18}{datetime.now().astimezone().isoformat(timespec='seconds')}")
@@ -89,6 +100,8 @@ class RunLog:
         self._write(f"{'compressed_total:':<18}{total_comp}")
         if total_comp > 0:
             self._write(f"{'overall_ratio:':<18}{total_orig / total_comp:.4f}")
+        if n_deleted is not None:
+            self._write(f"{'sources_deleted:':<18}{n_deleted}")
         self._write(f"{'failed:':<18}{' '.join(failed) or 'none'}")
         status = "complete" if not failed else "complete with failures"
         self._write(f"{'status:':<18}{status}")

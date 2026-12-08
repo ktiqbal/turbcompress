@@ -7,6 +7,7 @@ import pysz
 
 MODES = ("abs", "rel", "psnr", "l2norm")
 DEFAULT_MODE = "abs"
+ABSOLUTE_BOUND_MODES = ("abs",)
 
 _BOUNDS = {
     "abs": (pysz.szErrorBoundMode.ABS, "absErrorBound"),
