@@ -7,36 +7,57 @@ import numpy as np
 _SPECTRUM_ROUNDOFF_FLOOR = 1e-20
 
 
-def basic_error_stats(
-    original: np.ndarray,
-    decompressed: np.ndarray,
-) -> dict:
-    diff = original.astype(np.float64) - decompressed.astype(np.float64)
-    abs_diff = np.abs(diff)
-    abs_orig = np.abs(original)
+class RunningErrorStats:
+    """basic_error_stats accumulated over pieces (e.g. slabs) of one field."""
 
-    # avoid divide-by-zero for rel error: where original==0 set rel err to 0
-    with np.errstate(invalid="ignore", divide="ignore"):
-        rel = np.where(abs_orig > 0, abs_diff / abs_orig, 0.0)
+    def __init__(self):
+        self.n = 0
+        self.sum_sq = 0.0
+        self.sum_abs = 0.0
+        self.max_abs = 0.0
+        self.max_rel = 0.0
+        self.vmin = float("inf")
+        self.vmax = float("-inf")
 
-    value_range = float(original.max()) - float(original.min())
-    rms = float(np.sqrt(np.mean(diff**2)))
-    max_abs = float(abs_diff.max())
-    if rms == 0:
-        psnr = float("inf")
-    elif value_range == 0:
-        psnr = float("nan")
-    else:
-        psnr = float(20 * np.log10(value_range / rms))
-    return {
-        "max_abs_error": max_abs,
-        "rms_error": rms,
-        "mean_abs_error": float(abs_diff.mean()),
-        "max_rel_error": float(rel.max()),
-        "value_range": value_range,
-        "max_abs_error_over_range": max_abs / value_range if value_range > 0 else float("nan"),
-        "psnr_db": psnr,
-    }
+    def update(self, original: np.ndarray, decompressed: np.ndarray) -> "RunningErrorStats":
+        diff = original.astype(np.float64) - decompressed.astype(np.float64)
+        abs_diff = np.abs(diff)
+        abs_orig = np.abs(original)
+        # where original == 0 the relative error is taken as 0
+        with np.errstate(invalid="ignore", divide="ignore"):
+            rel = np.where(abs_orig > 0, abs_diff / abs_orig, 0.0)
+        if diff.size:
+            self.n += diff.size
+            self.sum_sq += float(np.sum(diff**2))
+            self.sum_abs += float(abs_diff.sum())
+            self.max_abs = max(self.max_abs, float(abs_diff.max()))
+            self.max_rel = max(self.max_rel, float(rel.max()))
+            self.vmin = min(self.vmin, float(original.min()))
+            self.vmax = max(self.vmax, float(original.max()))
+        return self
+
+    def result(self) -> dict:
+        value_range = self.vmax - self.vmin
+        rms = float(np.sqrt(self.sum_sq / self.n))
+        if rms == 0:
+            psnr = float("inf")
+        elif value_range == 0:
+            psnr = float("nan")
+        else:
+            psnr = float(20 * np.log10(value_range / rms))
+        return {
+            "max_abs_error": self.max_abs,
+            "rms_error": rms,
+            "mean_abs_error": self.sum_abs / self.n,
+            "max_rel_error": self.max_rel,
+            "value_range": value_range,
+            "max_abs_error_over_range": self.max_abs / value_range if value_range > 0 else float("nan"),
+            "psnr_db": psnr,
+        }
+
+
+def basic_error_stats(original: np.ndarray, decompressed: np.ndarray) -> dict:
+    return RunningErrorStats().update(original, decompressed).result()
 
 
 def divergence(

@@ -125,6 +125,87 @@ batch-decompress with zfp settings fixed at the top of each script (shape, mode,
 Edit and run the copies in `run/` (e.g. `run/batch_zfp.sh DATA_DIR OUT_DIR --dry-run`), so
 `scripts/` stays unmodified.
 
+## Polymer stress and conformation tensors (`tensor-compress`)
+
+Viscoelastic DNS (FENE-P, Oldroyd-B, Giesekus, ...) write the polymer stress tau or the
+conformation tensor C. C is symmetric positive definite, equals I at equilibrium and reaches
+O(L2) in thin stretched sheets, so neither an absolute bound nor fixed-rate compression of the
+raw components works: one wipes out the O(1) regions or wastes bits, and neither keeps C positive
+definite. `tensor-compress` converts stress to C exactly, transforms C so that an absolute error
+bound on each transformed field becomes a relative, structure-preserving error on C, and
+compresses every transformed field as float64 with the codec's absolute mode (zfp
+`fixed_accuracy`, SZ3 `abs`). `tensor-decompress` inverts it.
+
+**Components are never inferred.** Give each component that is on disk with `--comp COMP=FILE[:K]`
+(COMP is `xx yy zz xy xz yz`; K is the 0-based array index inside FILE, default 0). Files hold
+`--arrays-per-file N` arrays of `--shape` back to back followed by `--trailer-bytes B`; every
+input must be exactly that size. Extra arrays and the trailer are not stored.
+
+**Stress is the default input.** `--input stress` reads tau = G (f(C) C - I) with `--modulus G`
+(eta_p/lambda in solver units; give it to full precision) and inverts it in closed form:
+A = I + tau/G, f = 1 + trA/L2 (`--peterlin L2`, f = L2/(L2 - trC), default) or
+f = (L2 - 3 + trA)/L2 (`--peterlin L2-3`, f = (L2-3)/(L2 - trC)), C = A/f. FENE-P stress therefore
+needs all three diagonal components. `--model oldroyd-b` has f = 1 (also right for Giesekus).
+Pass `--input conformation` when the files hold C.
+
+Routing (fixed by which components are present):
+
+| components | transform | fields |
+|---|---|---|
+| all 6 | matrix log Psi = log C (eigendecomposition); FENE-P adds the trace field u = logit(trC/L2) and rescales the reconstruction to it | `psi_xx` .. `psi_yz` (+ `trace_u`) |
+| 3 diagonals, FENE-P (`--diag-mode auto`) | trace + composition: u, log(Cxx/Czz), log(Cyy/Czz) | `trace_u`, `alr_xx`, `alr_yy` |
+| other diagonals (or `--diag-mode independent`) | log Cii (FENE-P with 3 diagonals adds `trace_u`) | `log_xx`, ... |
+| off-diagonal with both its diagonals | atanh(Cij / sqrt(Cii Cjj)) | `atanh_r_xy`, ... |
+| off-diagonal without them | asinh(Cij) | `asinh_xy`, ... |
+
+`--tol` is a relative target on C, mapped to an absolute bound per field: every eigenvalue
+within (1+tol)^3 - 1 for the matrix log with trace rescaling (tol without it), every diagonal and
+trC (and f) within tol, |dCij| <~ tol sqrt(Cii Cjj) for correlations, and about tol relative
+(tol absolute near 0) for asinh. The reconstructed C stays positive definite (full tensor for the
+matrix log, each 2x2 minor otherwise), 0 < trC < L2, and f is taken from the stored trace field,
+so it stays accurate near the extensibility limit. Opt-outs for comparisons: `--no-matrix-log`,
+`--diag-mode`, `--no-trace-correction`, and `--no-trace-field` (conformation input only).
+Points that are not positive definite on input are floored or clipped and counted, never silently.
+
+`--tol` bounds C, not tau. Since tau = G (f C - I) is a difference, its relative error is
+unbounded where tau is near 0; its absolute error is about G tol f |C|. `--verify` decodes the
+written files and checks every bound (transformed-space max error <= eps, eigenvalue, diagonal,
+trace, f and correlation bounds, zero non-positive-definite reconstructions), and for stress also
+reports the stress error per component (including max |dtau|/G). It writes
+`OUT_PREFIX.verify.json` and exits 1 on FAIL.
+
+```bash
+tc=.venv/bin/turbcompress
+# one file per component holding C (xx, yy, zz, yz only): trace+composition + correlation
+$tc tensor-compress out/snap_0001000 --input conformation --model fene-p --L2 3600 \
+    --comp xx=$DATA/C11_0001000.bin --comp yy=$DATA/C22_0001000.bin \
+    --comp zz=$DATA/C33_0001000.bin --comp yz=$DATA/C23_0001000.bin \
+    --shape 288 576 240 --dtype float64 --tol 1e-3 --codec sz3 --verify
+
+# all six stress components packed in one file (+ one extra array and 24 trailer bytes)
+f=$DATA/stress_0001000
+$tc tensor-compress out/snap --model fene-p --L2 3600 --modulus 2.2321428571e-6 \
+    --comp xx=$f:0 --comp xy=$f:1 --comp xz=$f:2 --comp yy=$f:3 --comp yz=$f:4 --comp zz=$f:5 \
+    --arrays-per-file 7 --trailer-bytes 24 --shape 864 1728 576 --dtype float64 --tol 1e-3 --codec sz3
+
+$tc tensor-decompress out/snap.tensor.json rec/                        # rec/snap.tau_xx.bin, ...
+$tc tensor-decompress out/snap.tensor.json rec/ --output conformation  # rec/snap.C_xx.bin, ...
+```
+
+Outputs: `OUT_PREFIX.<field>.<ext>` with an ordinary sidecar (so `info` and `decompress` work on a
+single transformed field), and `OUT_PREFIX.tensor.json`, written last, holding the model, inputs
+(paths, array indices, sha256), routing, eps per field, floor/clip counts and transform constants.
+`tensor-decompress` checks it against the field files and sidecars before decoding, and writes one
+raw file per component in the input dtype and order. `--dry-run` prints the plan, eps and output
+paths without reading data.
+
+Work is done in slabs along the slowest axis; memory holds the float64 transformed fields plus
+about 1.5 GB of workspace (roughly 7 fields x 8 bytes x points, e.g. ~55 GB for 864x1728x576
+with all six components, more while a field is compressed). The matrix log costs about 1-2 s per
+million points per pass (single-threaded). `scripts/tensor_compress.sh` and
+`scripts/tensor_decompress.sh` loop over time steps; edit the copies in `run/` (re-run `setup.sh`
+to get them).
+
 ## Parameter sweeps over many files (`benchmark`)
 
 ```bash

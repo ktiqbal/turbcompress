@@ -6,7 +6,7 @@ import pytest
 
 from turbcompress.codecs import get_codec
 from turbcompress.metadata import FieldMetadata, metadata_path_for
-from turbcompress.pipeline import compress_file, decompress_file
+from turbcompress.pipeline import compress_array, compress_file, decompress_file
 
 
 def _rand_field(shape=(8, 8, 8)):
@@ -99,3 +99,20 @@ def test_decompress_without_sidecar_names_it(tmp_path, codec):
     with pytest.raises(FileNotFoundError, match=r"\.meta\.json"):
         decompress_file(out_path, str(tmp_path / "rec.bin"))
     assert not (tmp_path / "rec.bin").exists()
+
+
+def test_compress_array_output_decodes_with_decompress_file(tmp_path, codec):
+    arr = np.asfortranarray(_rand_field((6, 5, 4)))
+    out_path = str(tmp_path / f"t.psi_xx{codec.ext}")
+    meta = compress_array(arr, out_path, codec.name, codec.mode, codec.tight, order="F", notes="group g")
+    assert FieldMetadata.from_json(metadata_path_for(out_path)) == meta
+    assert (meta.dtype, meta.notes, meta.source_path, meta.source_checksum) == ("float64", "group g", None, None)
+    decompress_file(out_path, str(tmp_path / "rec.bin"))
+    rec = np.fromfile(tmp_path / "rec.bin").reshape(arr.shape, order="F")
+    assert np.abs(rec - arr).max() <= codec.tight
+
+
+def test_compress_file_records_canonical_dtype_name(tmp_path, codec):
+    arr = _rand_field()
+    _, _, meta = _compress(tmp_path, codec, arr, dtype="f8")
+    assert meta.dtype == "float64"

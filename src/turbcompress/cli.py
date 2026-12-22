@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -644,6 +645,184 @@ def benchmark(config, out_dir, dry_run):
     click.echo(f"run log : {res.log_path}")
     if res.failed:
         sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
+# tensor-compress / tensor-decompress
+# ---------------------------------------------------------------------------
+
+_COMP_SPEC = re.compile(r"^(xx|yy|zz|xy|xz|yz)=(.+?)(?::([0-9]+))?$")
+
+
+def _parse_comps(ctx, param, values):
+    from .tensor_pipeline import ComponentSource
+
+    sources = {}
+    for v in values:
+        m = _COMP_SPEC.match(v)
+        if not m:
+            raise click.BadParameter(f"expected COMP=FILE[:K] with COMP one of xx,yy,zz,xy,xz,yz; got {v!r}")
+        comp, path, index = m.group(1), m.group(2), m.group(3)
+        if comp in sources:
+            raise click.BadParameter(f"component {comp} given more than once")
+        sources[comp] = ComponentSource(path, int(index) if index is not None else 0)
+    return sources
+
+
+@cli.command("tensor-compress", cls=ShapeCommand)
+@click.argument("out_prefix")
+@click.option("--comp", "sources", multiple=True, required=True, callback=_parse_comps, metavar="COMP=FILE[:K]",
+              help="A tensor component on disk (repeat per component): COMP is xx, yy, zz, xy, xz or yz, "
+                   "K the 0-based array index in FILE (default 0).")
+@_shape_opt
+@click.option("--dtype", default="float32", show_default=True, type=click.Choice(["float32", "float64"]))
+@_order_opt
+@click.option("--arrays-per-file", default=1, show_default=True, type=click.IntRange(min=1),
+              help="Arrays of --shape stored back to back in every input file.")
+@click.option("--trailer-bytes", default=0, show_default=True, type=click.IntRange(min=0),
+              help="Bytes after the last array in every input file.")
+@click.option("--input", "quantity", default="stress", show_default=True,
+              type=click.Choice(["stress", "conformation"]),
+              help="What the files hold: polymer stress tau = G (f(C) C - I), or the conformation tensor C.")
+@click.option("--model", required=True, type=click.Choice(["fene-p", "oldroyd-b"]),
+              help="fene-p: f = L2/(L2 - trC) (or (L2-3)/(L2 - trC)); oldroyd-b: f = 1 (also Giesekus).")
+@click.option("--L2", "L2", type=float, default=None, help="FENE-P maximum extensibility squared.")
+@click.option("--peterlin", type=click.Choice(["L2", "L2-3"]), default=None,
+              help="FENE-P Peterlin numerator: L2 -> f = L2/(L2 - trC), L2-3 -> f = (L2-3)/(L2 - trC) [default: L2].")
+@click.option("--modulus", type=float, default=None,
+              help="G in tau = G (f C - I), e.g. eta_p/lambda in solver units (stress input only).")
+@click.option("--tol", type=float, required=True,
+              help="Target relative tolerance on C (eigenvalues for the matrix log, diagonals, trace); "
+                   "mapped to an absolute bound per transformed field.")
+@_codec_opt
+@click.option("--diag-mode", default="auto", show_default=True, type=click.Choice(["auto", "independent", "trace-comp"]),
+              help="Diagonals without the matrix log: trace+composition (auto for FENE-P) or log of each.")
+@click.option("--no-matrix-log", is_flag=True, default=False, help="With all 6 components, do not use the matrix log.")
+@click.option("--no-trace-field", is_flag=True, default=False, help="Do not store the FENE-P trace field.")
+@click.option("--no-trace-correction", is_flag=True, default=False,
+              help="Do not rescale the matrix-log reconstruction to the stored trace.")
+@click.option("--verify", is_flag=True, default=False,
+              help="Decode the written files and check every error bound; writes OUT_PREFIX.verify.json, exit 1 on FAIL.")
+@_dry_run_opt
+@_json_opt
+def tensor_compress(out_prefix, sources, shape, dtype, order, arrays_per_file, trailer_bytes, quantity, model, L2,
+                    peterlin, modulus, tol, codec, diag_mode, no_matrix_log, no_trace_field, no_trace_correction,
+                    verify, dry_run, as_json):
+    """Transform and compress one snapshot of a stress / conformation tensor.
+
+    Writes OUT_PREFIX.<field>.<ext> (+ .meta.json) per transformed field and OUT_PREFIX.tensor.json.
+    Components are never inferred: give each one present on disk with --comp.
+    """
+    import dataclasses
+
+    from .conformation import Model
+    from .io import RawLayout
+    from .tensor_pipeline import TensorJob, check_inputs, check_settings, compress_tensor, field_path, report_path
+
+    if model == "fene-p":
+        if L2 is None:
+            raise click.UsageError("--model fene-p needs --L2")
+        peterlin = peterlin or "L2"
+    elif L2 is not None or peterlin is not None:
+        raise click.UsageError("--L2 and --peterlin only apply to --model fene-p")
+    try:
+        job = TensorJob(
+            sources=sources, layout=RawLayout(tuple(shape), dtype, order, arrays_per_file, trailer_bytes),
+            quantity=quantity, model=Model(model, L2, peterlin), modulus=modulus, tol=tol, codec=codec,
+            diag_mode=diag_mode, use_matrix_log=not no_matrix_log,
+            trace_field=False if no_trace_field else None,
+            trace_correction=False if no_trace_correction else None,
+        )
+        p, eps = check_settings(job)
+    except CodecUnavailable as e:
+        raise click.ClickException(str(e))
+    except ValueError as e:
+        raise click.UsageError(str(e))
+    try:
+        check_inputs(job)
+    except (OSError, ValueError) as e:
+        raise click.ClickException(str(e))
+
+    if not as_json:
+        click.echo(f"input      : {quantity}, {p.model.kind}"
+                   + (f" L2={L2:g} peterlin={peterlin}" if p.model.finite else "")
+                   + (f" G={modulus:g}" if modulus is not None else ""))
+        click.echo(f"layout     : shape {tuple(shape)} {dtype} order {order}, "
+                   f"{arrays_per_file} array(s)/file + {trailer_bytes} trailer bytes")
+        for c in p.components:
+            click.echo(f"  {c} = {sources[c].path}[{sources[c].index}]")
+        click.echo(f"plan       : {p.describe()}")
+        click.echo(f"tol        : {tol:g}  codec {codec} {job.mode}")
+    if dry_run:
+        for f in p.fields:
+            click.echo(f"  {f.name:12s} {f.transform:13s} eps {eps[f.name]:.4g}  -> {field_path(out_prefix, f.name, codec)}")
+        click.echo(f"group file : {out_prefix}.tensor.json")
+        click.echo("dry run: nothing was read or written")
+        return
+
+    def progress(msg):
+        click.echo(f"... {msg}", err=True)
+
+    try:
+        group, report = compress_tensor(out_prefix, job, verify=verify, progress=progress)
+    except (OSError, ValueError) as e:
+        raise click.ClickException(str(e))
+
+    n_points = math.prod(shape)
+    for k, v in group.counts.items():
+        if v:
+            click.echo(f"warning: {k}: {v}", err=True)
+    if as_json:
+        click.echo(json.dumps({"group": dataclasses.asdict(group), "verify": report}, indent=2))
+    else:
+        total = 0
+        for f in group.fields:
+            total += f.compressed_bytes
+            click.echo(f"  {f.name:12s} {f.transform:13s} eps {f.eps:.4g}  {f.compressed_bytes:>12,d} B  "
+                       f"{8 * f.compressed_bytes / n_points:6.3f} bits/value")
+        click.echo(f"counts     : " + ", ".join(f"{k}={v}" for k, v in group.counts.items()))
+        click.echo(f"total      : {group.original_bytes:,d} -> {total:,d} B  ratio {group.original_bytes / total:.2f}x")
+        click.echo(f"group file : {out_prefix}.tensor.json")
+        if report is not None:
+            click.echo(f"verify     : {'PASS' if report['passed'] else 'FAIL'} -> {report_path(out_prefix)}")
+            for name, t in report["transformed"].items():
+                if not t["passed"]:
+                    click.echo(f"  FAIL {name}: max error {t['max_abs_error']:.4g} > eps {t['eps']:.4g}")
+            for k, ch in report["bounds"].items():
+                if not ch["passed"]:
+                    click.echo(f"  FAIL {k}: {ch['value']:.4g} > bound {ch['bound']:.4g}")
+            for k, n in report["structure_violations"].items():
+                if n:
+                    click.echo(f"  FAIL {k}: {n}")
+    if report is not None and not report["passed"]:
+        sys.exit(1)
+
+
+@cli.command("tensor-decompress")
+@click.argument("group_file")
+@click.argument("out_dir")
+@click.option("--output", type=click.Choice(["stress", "conformation"]), default=None,
+              help="Quantity to write [default: the one that was compressed].")
+def tensor_decompress(group_file, out_dir, output):
+    """Decode a tensor group (GROUP_FILE = OUT_PREFIX.tensor.json) and write one raw file per
+    component to OUT_DIR as <stem>.tau_<comp>.bin or <stem>.C_<comp>.bin, in the input dtype and order."""
+    from .metadata import TensorMetadata
+    from .tensor_pipeline import decompress_tensor
+
+    try:
+        g = TensorMetadata.from_json(group_file)
+    except (OSError, ValueError) as e:
+        raise click.ClickException(str(e))
+    if output == "stress" and g.input != "stress":
+        raise click.BadParameter("this group holds conformation input, so it has no modulus for stress output",
+                                 param_hint="--output")
+    try:
+        paths = decompress_tensor(group_file, out_dir, output=output,
+                                  progress=lambda msg: click.echo(f"... {msg}", err=True))
+    except (OSError, ValueError) as e:
+        raise click.ClickException(str(e))
+    for c, path in paths.items():
+        click.echo(f"{c} -> {path}")
 
 
 # ---------------------------------------------------------------------------
