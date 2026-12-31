@@ -363,3 +363,38 @@ def test_cli_import_does_not_load_tensor_modules():
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
                          env={**os.environ, "PYTHONPATH": os.path.join(os.path.dirname(__file__), "..", "src")})
     assert out.stdout.strip() == "False"
+
+
+def test_verify_threshold_defaults_to_the_bound(tmp_path, codec):
+    path = str(tmp_path / "field.bin")
+    arr = 0.01 * _write_field(path)
+    arr.ravel(order="F").tofile(path)
+    base = ["verify", path, "--codec", codec.name, "--shape", "8", "8", "8", "--dtype", "float64", "--json"]
+    r = CliRunner().invoke(cli, [*base, "--mode", "std", "--param", "1e-2"])
+    assert r.exit_code == 0, r.output
+    out = json.loads(r.output)
+    assert out["max_abs_error_threshold"] == out["abs_bound"] == pytest.approx(1e-2 * arr.std())
+
+    # an explicit threshold still wins
+    r = CliRunner().invoke(cli, [*base, "--mode", "std", "--param", "1e-2", "--threshold", "1e-12"])
+    assert r.exit_code == 1
+
+
+def test_verify_needs_threshold_without_a_bound(tmp_path):
+    path = str(tmp_path / "field.bin")
+    _write_field(path)
+    r = CliRunner().invoke(cli, ["verify", path, "--codec", "zfp", "--mode", "fixed_rate", "--param", "8",
+                                 "--shape", "8", "8", "8", "--dtype", "float64"])
+    assert r.exit_code == 2
+    assert "--threshold is required" in r.output
+
+
+def test_compress_and_info_show_std_bound(tmp_path, codec):
+    path, out = str(tmp_path / "field.bin"), str(tmp_path / f"field.bin{codec.ext}")
+    std = _write_field(path).std()
+    r = CliRunner().invoke(cli, ["compress", path, out, "--codec", codec.name, "--mode", "std", "--param", "1e-3",
+                                 "--shape", "8", "8", "8", "--dtype", "float64"])
+    assert r.exit_code == 0, r.output
+    assert f"field std {std:.6g} -> max abs error {1e-3 * std:.6g}" in r.output
+    r = CliRunner().invoke(cli, ["info", out])
+    assert "Abs bound" in r.output and "Field std" in r.output

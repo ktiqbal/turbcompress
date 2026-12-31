@@ -6,7 +6,14 @@ import pytest
 
 from turbcompress.codecs import get_codec
 from turbcompress.metadata import FieldMetadata, metadata_path_for
-from turbcompress.pipeline import compress_array, compress_file, decompress_file
+from turbcompress.pipeline import (
+    CONSTANT_FIELD_BOUND,
+    compress_array,
+    compress_file,
+    decompress_file,
+    resolve_mode,
+    roundtrip,
+)
 
 
 def _rand_field(shape=(8, 8, 8)):
@@ -116,3 +123,82 @@ def test_compress_file_records_canonical_dtype_name(tmp_path, codec):
     arr = _rand_field()
     _, _, meta = _compress(tmp_path, codec, arr, dtype="f8")
     assert meta.dtype == "float64"
+
+
+# ---------------------------------------------------------------------------
+# std mode
+# ---------------------------------------------------------------------------
+
+
+def _turbulent(shape=(24, 20, 16), seed=3):
+    rng = np.random.default_rng(seed)
+    x, y, z = np.meshgrid(*[np.linspace(0, 2 * np.pi, n) for n in shape], indexing="ij")
+    return np.sin(x) * np.cos(2 * y) + 0.3 * np.sin(5 * z + x) + 0.05 * rng.standard_normal(shape)
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+@pytest.mark.parametrize("scale, offset", [(1e-3, 0.0), (1.0, 5.0), (1e3, 0.0)])
+@pytest.mark.parametrize("kappa", [1e-2, 1e-3])
+def test_std_mode_bounds_error_by_kappa_times_std(codec, dtype, scale, offset, kappa):
+    arr = np.asfortranarray(scale * (_turbulent() + offset)).astype(dtype)
+    std = np.std(arr.astype(np.float64))
+    data, rec, resolved = roundtrip(arr, codec.name, "std", kappa)
+
+    assert resolved.field_std == pytest.approx(std, rel=1e-12)
+    assert resolved.abs_bound == pytest.approx(kappa * std, rel=1e-12)
+    err = np.abs(arr.astype(np.float64) - rec).max()
+    assert 0.05 * kappa * std < err <= kappa * std  # lossy at the intended scale, not just tiny
+    assert data == get_codec(codec.name).compress(arr, codec.mode, resolved.abs_bound)
+
+
+def test_std_mode_is_scale_invariant(codec):
+    arr = _turbulent()
+    size, scaled_size = (len(roundtrip(a, codec.name, "std", 1e-3)[0]) for a in (arr, 1024 * arr))
+    assert scaled_size == pytest.approx(size, rel=0.01)
+
+
+def test_std_of_large_float32_field_is_computed_in_double():
+    # float32 accumulation over a large mean loses the small fluctuation
+    arr = np.asfortranarray(1e4 + _turbulent((64, 64, 64))).astype(np.float32)
+    std = np.std(arr.astype(np.float64))
+    assert resolve_mode(arr, "zfp", "std", 1e-3).field_std == pytest.approx(std, rel=1e-10)
+
+
+def test_std_sidecar_records_request_and_bound_and_ignores_ghost_cells(tmp_path, codec):
+    core = _turbulent()
+    arr = np.pad(core, [(1, 1), (0, 0), (0, 0)], constant_values=999.0)
+    _, out_path, meta = _compress(tmp_path, codec, arr, mode="std", param=1e-3, ghost=(1, 0, 0))
+    assert FieldMetadata.from_json(metadata_path_for(out_path)) == meta
+    assert (meta.mode, meta.param, meta.notes) == ("std", 1e-3, None)
+    assert meta.field_std == pytest.approx(core.std())
+    assert meta.abs_bound == pytest.approx(1e-3 * core.std())
+    decompress_file(out_path, str(tmp_path / "rec.bin"))
+    rec = np.fromfile(tmp_path / "rec.bin").reshape(core.shape, order="F")
+    assert np.abs(rec - core).max() <= meta.abs_bound
+
+
+def test_sidecar_abs_bound_of_native_modes(tmp_path, codec):
+    _, _, meta = _compress(tmp_path, codec, _rand_field())
+    assert (meta.abs_bound, meta.field_std) == (codec.tight, None)
+    assert resolve_mode(_rand_field(), "zfp", "fixed_rate", 8).abs_bound is None
+
+
+@pytest.mark.parametrize("value", [0.0, 0.1])
+def test_std_mode_constant_field_uses_fixed_bound(tmp_path, codec, value):
+    arr = np.full((12, 12, 12), value)
+    _, out_path, meta = _compress(tmp_path, codec, arr, mode="std", param=1e-3)
+    assert (meta.field_std, meta.abs_bound) == (0.0, CONSTANT_FIELD_BOUND)
+    assert "constant field" in meta.notes
+    decompress_file(out_path, str(tmp_path / "rec.bin"))
+    assert np.abs(np.fromfile(tmp_path / "rec.bin") - value).max() <= CONSTANT_FIELD_BOUND
+
+
+def test_std_mode_rejects_bad_input(codec):
+    arr = _turbulent()
+    for kappa in (0.0, -1e-3, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="kappa_eps"):
+            resolve_mode(arr, codec.name, "std", kappa)
+    for bad in (np.nan, np.inf):
+        arr[3, 3, 3] = bad
+        with pytest.raises(ValueError, match="NaN or Inf"):
+            resolve_mode(arr, codec.name, "std", 1e-3)

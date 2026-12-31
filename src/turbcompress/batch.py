@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from multiprocessing import Pool
 from typing import Callable, Optional, Sequence, Union
 
-from .codecs import CodecUnavailable, codec_names, extension, get_codec, has_absolute_bound
+from .codecs import CodecUnavailable, available_modes, codec_names, extension, get_codec, has_absolute_bound
 from .manifest import Manifest, ManifestEntry
 from .metadata import FieldMetadata, metadata_path_for
 from .pipeline import compress_file, decompress_bytes, decompress_file, read_field
@@ -121,7 +121,8 @@ def check_delete_allowed(codec: str, mode: str, ghost: Sequence[int]) -> None:
     if not has_absolute_bound(codec, mode):
         raise ValueError(
             f"--delete needs a mode with an absolute error bound to check against; "
-            f"{codec} {mode} has none (use {', '.join(get_codec(codec).ABSOLUTE_BOUND_MODES)})"
+            f"{codec} {mode} has none "
+            f"(use {', '.join(m for m in available_modes(codec) if has_absolute_bound(codec, m))})"
         )
     if any(ghost):
         raise ValueError("--delete cannot be used with --ghost: the stripped ghost cells would be lost")
@@ -153,6 +154,8 @@ def _compress_one(args: tuple) -> dict:
         "compressed_bytes": None,
         "compression_ratio": None,
         "max_abs_error": None,
+        "field_std": None,
+        "abs_bound": None,
         "source_deleted": False,
         "status": "ok",
         "error": None,
@@ -161,6 +164,7 @@ def _compress_one(args: tuple) -> dict:
     try:
         before = os.stat(in_path)
         meta = compress_file(in_path, out_path, shape, dtype, codec, mode, param, order, ghost)
+        result["field_std"], result["abs_bound"] = meta.field_std, meta.abs_bound
         result["original_bytes"] = os.path.getsize(in_path)
         result["compressed_bytes"] = os.path.getsize(out_path)
         result["compression_ratio"] = result["original_bytes"] / result["compressed_bytes"]
@@ -172,9 +176,9 @@ def _compress_one(args: tuple) -> dict:
             result["max_abs_error"] = float(np.abs(orig - dec).max())
         if delete:
             # `not <=` so that a NaN error also keeps the source
-            if not result["max_abs_error"] <= param:
+            if not result["max_abs_error"] <= meta.abs_bound:
                 raise ValueError(
-                    f"max_abs_error {result['max_abs_error']} exceeds the tolerance {param}; source kept"
+                    f"max_abs_error {result['max_abs_error']} exceeds the tolerance {meta.abs_bound}; source kept"
                 )
             after = os.stat(in_path)
             if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
@@ -346,6 +350,8 @@ def batch_compress(
             codec_version=codec_version,
             mode=mode,
             param=param,
+            field_std=r["field_std"],
+            abs_bound=r["abs_bound"],
             compression_ratio=r["compression_ratio"],
             max_abs_error=r["max_abs_error"],
             timestamp=ManifestEntry.now_utc(),

@@ -271,3 +271,16 @@ def test_cli_exits_1_when_a_point_fails(bench, monkeypatch):
     r = CliRunner().invoke(cli, ["benchmark", _write(bench, DATASET + RUNS), "--out", str(bench / "out")])
     assert r.exit_code == 1
     assert "6 failed" in r.output
+
+
+def test_std_mode_run(bench, codec):
+    text = DATASET + f'[[run]]\ncodec = "{codec.name}"\nmode = "std"\nparams = [1e-2, 1e-3]\n'
+    res = run_benchmark(load_config(_write(bench, text)), str(bench / "out"))
+    assert res.failed == 0
+    rows = _rows(res.csv_path)
+    assert len(rows) == 4
+    for r in rows:
+        std = _smooth(0 if r["file"].startswith("pre") else 1).std()
+        assert float(r["field_std"]) == pytest.approx(std, rel=1e-5)
+        assert float(r["abs_bound"]) == pytest.approx(float(r["param"]) * std, rel=1e-5)
+        assert 0 < float(r["max_abs_error"]) <= float(r["abs_bound"])

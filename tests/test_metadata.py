@@ -41,6 +41,16 @@ def test_roundtrip_optional_none(tmp_path):
     assert loaded.source_checksum is None and loaded.source_path is None and loaded.notes is None
 
 
+def test_sidecar_without_bound_keys_still_loads(tmp_path):
+    path = tmp_path / "m.json"
+    _meta().to_json(str(path))
+    d = json.loads(path.read_text())
+    del d["abs_bound"], d["field_std"]
+    path.write_text(json.dumps(d))
+    loaded = FieldMetadata.from_json(str(path))
+    assert (loaded.param, loaded.abs_bound, loaded.field_std) == (1e-4, None, None)
+
+
 def test_4d_shape(tmp_path):
     path = str(tmp_path / "m.json")
     _meta(shape=(10, 32, 32, 32)).to_json(path)

@@ -20,6 +20,8 @@ class FieldMetadata:
     source_path: Optional[str] = None
     ghost_cells: tuple[int, int, int] = (0, 0, 0)
     notes: Optional[str] = None
+    abs_bound: Optional[float] = None  # guaranteed max absolute error; None if the mode has none
+    field_std: Optional[float] = None  # std mode only: abs_bound = param * field_std
 
     def to_json(self, path: str) -> None:
         d = asdict(self)

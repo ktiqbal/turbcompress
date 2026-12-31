@@ -565,3 +565,40 @@ def test_cli_delete_dry_run_then_run(data_dir, tmp_path):
     assert not os.path.exists(os.path.join(data_dir, "vex_fld_0000.bin"))
     assert not os.path.exists(os.path.join(data_dir, "vex_fld_0001.bin"))
     assert os.path.exists(os.path.join(data_dir, "vex_fld_0002.bin"))
+
+
+# ---------------------------------------------------------------------------
+# std mode
+# ---------------------------------------------------------------------------
+
+
+def test_std_mode_uses_each_files_own_std(tmp_path, codec):
+    data = tmp_path / "data"
+    data.mkdir()
+    scales = {"u": 10.0, "v": 0.5, "p": 1e-3}
+    fields = {}
+    for name, scale in scales.items():
+        fields[name] = (scale * np.random.default_rng(1).standard_normal(SHAPE)).astype(np.float32)
+        fields[name].ravel(order="F").tofile(data / f"{name}_fld_0001.bin")
+
+    res = batch_compress(str(data), None, SHAPE, "float32", codec.name, "std", 1e-3, n_workers=2, delete=True)
+    assert res.failed == [] and res.n_deleted == 3
+    entries = {os.path.basename(e.source_file)[0]: e for e in Manifest.load(res.manifest_path).entries}
+    for name, arr in fields.items():
+        e = entries[name]
+        std = arr.astype(np.float64).std()
+        assert (e.mode, e.param) == ("std", 1e-3)
+        assert e.field_std == pytest.approx(std)
+        assert e.abs_bound == pytest.approx(1e-3 * std)
+        assert 0 < e.max_abs_error <= e.abs_bound
+
+
+def test_std_mode_delete_checks_the_scaled_bound_not_kappa(tmp_path, monkeypatch):
+    # std ~ 1e-3, so an error of 1e-5 is within kappa = 1e-3 but above kappa * std ~ 1e-6
+    path = tmp_path / "p_fld_0001.bin"
+    (1e-3 * np.random.default_rng(0).standard_normal(SHAPE)).ravel(order="F").tofile(path)
+    real = turbcompress.batch.decompress_bytes
+    monkeypatch.setattr(turbcompress.batch, "decompress_bytes", lambda data, meta: real(data, meta) + 1e-5)
+    res = batch_compress(str(tmp_path), None, SHAPE, "float64", "zfp", "std", 1e-3, delete=True)
+    assert res.failed == ["p_fld_0001.bin"] and res.n_deleted == 0
+    assert path.exists()

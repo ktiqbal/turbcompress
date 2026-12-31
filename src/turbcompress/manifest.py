@@ -16,6 +16,8 @@ class ManifestEntry:
     codec_version: Optional[str]
     mode: str
     param: float
+    field_std: Optional[float]    # std mode only
+    abs_bound: Optional[float]    # guaranteed max absolute error; None if the mode has none
     compression_ratio: Optional[float]
     max_abs_error: Optional[float]
     timestamp: str
@@ -88,6 +90,8 @@ class Manifest:
                         codec_version=_opt_str(row["codec_version"]),
                         mode=row["mode"],
                         param=float(row["param"]),
+                        field_std=_opt_float(row["field_std"]),
+                        abs_bound=_opt_float(row["abs_bound"]),
                         compression_ratio=_opt_float(row["compression_ratio"]),
                         max_abs_error=_opt_float(row["max_abs_error"]),
                         timestamp=row["timestamp"],

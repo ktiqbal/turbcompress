@@ -58,10 +58,38 @@ reproduce someone's numbers exactly, install the same versions.
 | sz3 | `rel` | error bound as a fraction of the value range | more error |
 | sz3 | `psnr` | minimum PSNR in dB | less error |
 | sz3 | `l2norm` | bound on the L2 norm of the error | more error |
+| any | `std` | kappa_eps: absolute error bound = kappa_eps * std(field) | more error |
 
 The same nominal bound is not the same achieved error: zfp `fixed_accuracy` usually lands well
 under its tolerance, SZ3 `abs` close to it. Compare codecs on the achieved error
 (`max_abs_error`, `max_abs_error_over_range`, `psnr_db`), not on `--param`.
+
+### Bound scaled by the field's standard deviation (`std`)
+
+`--mode std --param KAPPA` compresses with the absolute error bound `KAPPA * std(field)`, so one
+setting (typically 1e-3 or 1e-4) suits velocities and pressure of different amplitudes. It works
+with every codec that has an absolute mode (it calls zfp `fixed_accuracy` or SZ3 `abs`) and
+wherever a mode is accepted: the CLI, `[[run]]` tables of a benchmark config, and the Python API.
+
+```bash
+$tc batch-compress $DATA --codec sz3 --mode std --param 1e-3 --shape 512 256 360 --limit all --compute-error
+```
+
+```python
+from turbcompress.pipeline import compress_array, roundtrip
+meta = compress_array(p, "p.bin.zfp", "zfp", "std", 1e-3)       # meta.field_std, meta.abs_bound
+data, rec, resolved = roundtrip(p, "sz3", "std", 1e-3)          # in memory; resolved.abs_bound
+```
+
+- The std is taken over all points of the array being compressed (after `--ghost` stripping), with
+  no weighting for a stretched grid. Each file uses its own std, so the bound differs slightly
+  between snapshots.
+- For streamwise velocity in a channel the std includes the variation of the mean profile, so the
+  bound is looser relative to u_rms than for v and w.
+- `field_std` and the resulting `abs_bound` are recorded in the sidecar, the manifest, and the
+  sweep and benchmark CSVs.
+- A constant field (std = 0) is compressed with the absolute bound 1e-12, and its sidecar `notes`
+  says so. A field with NaN or Inf is an error.
 
 ## CLI
 
@@ -92,13 +120,14 @@ Batch commands process only the first 3 files unless given `--limit N` or `--lim
 manifest, in DIR instead of OUTPUT_DIR; OUTPUT_DIR may be INPUT_DIR itself.
 
 `batch-compress --delete` removes each source file after its compressed file is read back from
-disk and decompresses within `--param`, and only if the source did not change during the run
-(writes are fsynced first). It needs a mode with an absolute bound (zfp `fixed_accuracy`, SZ3
-`abs`), refuses `--ghost` (the stripped cells would be lost) and implies `--compute-error`. A
+disk and decompresses within the absolute error bound, and only if the source did not change during the run
+(writes are fsynced first). It needs a mode with an absolute bound (`std`, zfp
+`fixed_accuracy`, SZ3 `abs`), refuses `--ghost` (the stripped cells would be lost) and implies `--compute-error`. A
 file that fails the check keeps its source and counts as failed (exit 1); the run log marks each
 deleted source with `ok deleted`. Try a directory without `--delete` and check it first: the
 deletion cannot be undone.
-`verify` exits 1 if `max_abs_error` exceeds `--threshold`.
+`verify` exits 1 if `max_abs_error` exceeds `--threshold` (default: the absolute error bound; required
+for modes without one).
 
 `verify --check-spectrum --dx DX DY DZ` also compares the original and reconstructed field's
 divergence and vorticity (central differences with spacing `--dx`; max and rms error) and
@@ -110,13 +139,14 @@ The results are only printed with `--json`.
 
 Outputs:
 - `foo.bin.zfp` / `foo.bin.sz3` plus a sidecar `foo.bin.<ext>.meta.json` (shape, dtype, order,
-  codec, codec version, mode, param, ghost cells, source checksum and path). Decompression needs
+  codec, codec version, mode, param, absolute error bound, ghost cells, source checksum and path). Decompression needs
   the sidecar.
 - Default output dirs: `INPUT_DIR/<codec>-compressed/` and `INPUT_DIR/decompressed/`.
 - Each batch run writes `LOG_DIR/run_<timestamp>.txt` (settings, versions, one line per file,
   summary; a log without a final `status:` line was interrupted). batch-compress also appends to
   `LOG_DIR/manifest.csv`, linked to the log by `run_id`; `--compute-error` adds each file's
-  `max_abs_error` to it.
+  `max_abs_error` to it. A manifest with a different column layout (such as one from before
+  `field_std` and `abs_bound` were added) is refused: move it or pass another `--manifest`.
 - batch-decompress refuses to overwrite the original source file, and refuses to run if two inputs
   (e.g. `foo.bin.zfp` and `foo.bin.sz3`) would write the same output; pick one with `--pattern '*.zfp'`.
 
@@ -227,7 +257,7 @@ files = ["u_fld_0001000.bin"]   # or pattern / field_regex / limit as in batch-c
 
 [[run]]
 codec = "sz3"
-mode = "abs"                    # default: the codec's default mode
+mode = "abs"                    # default: the codec's default mode; "std" works with every codec
 params = [1e-2, 1e-3, 1e-4]
 ```
 
@@ -237,8 +267,8 @@ sizes match shape and dtype). An explicit `files` list is taken as given, withou
 The output directory (`--out`, default `benchmarks/results/<config name>-<timestamp>/`) must be
 empty or new, and gets:
 
-- `results.csv`: one row per point, appended as it finishes: codec version, original and
-  compressed bytes, ratio, bits per value, `max_abs_error`, `rms_error`, `mean_abs_error`,
+- `results.csv`: one row per point, appended as it finishes: codec version, `field_std`,
+  `abs_bound`, original and compressed bytes, ratio, bits per value, `max_abs_error`, `rms_error`, `mean_abs_error`,
   `max_rel_error`, `value_range`, `max_abs_error_over_range`, `psnr_db`, compress/decompress MB/s,
   status and error. A failed point is recorded and the run continues; the exit code is then 1.
 - `ratio_vs_error.png`: max error / value range against ratio, a panel per dataset, a line per codec + mode.
@@ -255,11 +285,13 @@ bash demo/run_demo.sh
 ```
 
 Generates synthetic 64^3 fields in `demo/data/`, round-trips them through each codec with the batch
-commands into `demo/out/<codec>/`, and runs `structure_vs_chaos.toml` into `demo/out/benchmark/`.
+commands into `demo/out/<codec>/`, does the same for channel-like u, v, w, p fields
+(`demo/data/channel/`) with `--mode std`, and runs `structure_vs_chaos.toml` into `demo/out/benchmark/`.
 
 ## Adding a codec
 
 1. Add `src/turbcompress/codecs/<name>.py` exposing `MODES`, `DEFAULT_MODE`,
+   `ABSOLUTE_BOUND_MODES` (the first one also backs `std`),
    `compress(array, mode, param) -> bytes`, `decompress(data, shape, dtype) -> ndarray`,
    `version() -> str` and `error_grows_with_param(mode) -> bool` (see `zfp.py`, `sz3.py`).
    `decompress` should check the shape against the stream if the format records it.

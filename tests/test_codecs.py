@@ -7,6 +7,7 @@ from turbcompress.codecs import (
     CodecUnavailable,
     check_mode,
     codec_names,
+    error_grows_with_param,
     extension,
     get_codec,
     has_absolute_bound,
@@ -47,6 +48,16 @@ def test_check_mode_rejects_mode_of_another_codec(name, own, other):
     check_mode(name, own)
     with pytest.raises(ValueError, match=", ".join(get_codec(name).MODES)):
         check_mode(name, other)
+
+
+def test_std_mode_is_valid_for_every_codec_with_an_absolute_mode(codec, monkeypatch):
+    check_mode(codec.name, "std")
+    assert has_absolute_bound(codec.name, "std")
+    assert error_grows_with_param(codec.name, "std")
+    monkeypatch.setattr(get_codec(codec.name), "ABSOLUTE_BOUND_MODES", ())
+    assert not has_absolute_bound(codec.name, "std")
+    with pytest.raises(ValueError, match="no mode 'std'"):
+        check_mode(codec.name, "std")
 
 
 # ---------------------------------------------------------------------------

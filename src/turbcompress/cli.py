@@ -14,7 +14,7 @@ from .batch import (
     DEFAULT_DECOMPRESS_PATTERNS,
     DEFAULT_FIELD_REGEX,
 )
-from .codecs import CodecUnavailable, check_mode, codec_names, extension, get_codec
+from .codecs import CodecUnavailable, check_mode, codec_names, extension, get_codec, has_absolute_bound
 from .metadata import FieldMetadata, metadata_path_for
 from .pipeline import compress_file, decompress_file
 
@@ -123,7 +123,8 @@ _mode_opt = click.option(
     default=None,
     help="Codec mode (default: the codec's default). "
          "zfp: fixed_accuracy (default), fixed_rate, fixed_precision. "
-         "sz3: abs (default), rel, psnr, l2norm.",
+         "sz3: abs (default), rel, psnr, l2norm. "
+         "Any codec: std (absolute bound scaled by the field's standard deviation).",
 )
 _param_opt = click.option(
     "--param",
@@ -132,7 +133,8 @@ _param_opt = click.option(
     help="Mode parameter. zfp: fixed_accuracy = absolute error tolerance, "
          "fixed_rate = bits per value, fixed_precision = bit planes kept. "
          "sz3: abs = absolute error bound, rel = error bound as a fraction of the "
-         "value range, psnr = minimum PSNR in dB, l2norm = bound on the L2 norm of the error.",
+         "value range, psnr = minimum PSNR in dB, l2norm = bound on the L2 norm of the error. "
+         "std = kappa_eps, giving the absolute error bound kappa_eps * std(field), e.g. 1e-3.",
 )
 _json_opt = click.option(
     "--json", "as_json", is_flag=True, default=False, help="Output as JSON."
@@ -233,6 +235,8 @@ def compress(input_file, output_file, codec, shape, dtype, order, mode, param, g
         click.echo(f"Shape       : {meta.shape}")
         click.echo(f"Codec       : {meta.codec} {meta.codec_version}")
         click.echo(f"Mode/param  : {meta.mode} / {meta.param}")
+        if meta.field_std is not None:
+            click.echo(f"Std bound   : field std {meta.field_std:.6g} -> max abs error {meta.abs_bound:.6g}")
 
 
 # ---------------------------------------------------------------------------
@@ -265,7 +269,9 @@ def decompress(input_file, output_file, meta_path, restore_ghost):
 @_order_opt
 @_mode_opt
 @_param_opt
-@click.option("--threshold", type=float, required=True, help="max_abs_error pass/fail threshold.")
+@click.option("--threshold", type=float, default=None,
+              help="max_abs_error pass/fail threshold [default: the absolute error bound of the mode; "
+                   "required for modes without one].")
 @click.option("--check-spectrum", is_flag=True, default=False)
 @click.option("--dx", nargs=3, type=float, default=None, metavar="DX DY DZ", help="Grid spacing (required with --check-spectrum).")
 @_json_opt
@@ -274,6 +280,8 @@ def verify(raw_file, codec, shape, dtype, order, mode, param, threshold, check_s
     from .verify import verify_roundtrip
 
     mode = _resolve_mode(codec, mode)
+    if threshold is None and not has_absolute_bound(codec, mode):
+        raise click.UsageError(f"--threshold is required: {codec} {mode} has no absolute error bound")
     result = verify_roundtrip(
         raw_file,
         shape=tuple(shape),
@@ -291,7 +299,9 @@ def verify(raw_file, codec, shape, dtype, order, mode, param, threshold, check_s
         click.echo(json.dumps(result, indent=2))
     else:
         status = "PASS" if result["passed"] else "FAIL"
-        click.echo(f"[{status}] max_abs_error = {result['max_abs_error']:.3e}  (threshold {threshold:.3e})")
+        click.echo(f"[{status}] max_abs_error = {result['max_abs_error']:.3e}  (threshold {result['max_abs_error_threshold']:.3e})")
+        if result["field_std"] is not None:
+            click.echo(f"  field std        : {result['field_std']:.3e}")
         click.echo(f"  rms_error        : {result['rms_error']:.3e}")
         click.echo(f"  compression_ratio: {result['compression_ratio']:.2f}x")
 
@@ -425,7 +435,7 @@ def _echo_summary(res, delete=False):
 @_log_dir_opt
 @click.option("--delete", is_flag=True, default=False,
               help="Delete each source file once its compressed file, read back from disk, meets the error "
-                   "bound. Needs a mode with an absolute bound (zfp fixed_accuracy, sz3 abs) and no --ghost; "
+                   "bound. Needs a mode with an absolute bound (std, zfp fixed_accuracy, sz3 abs) and no --ghost; "
                    "implies --compute-error.")
 def batch_compress(input_dir, output_dir, codec, shape, dtype, order, mode, param, pattern, field_regex,
                    limit, dry_run, workers, manifest_path, compute_error, ghost, log_dir, delete):
@@ -846,6 +856,10 @@ def info(compressed_file, as_json):
         click.echo(f"Dtype      : {meta.dtype}  order={meta.order}")
         click.echo(f"Codec      : {meta.codec} {meta.codec_version or ''}")
         click.echo(f"Mode       : {meta.mode}  param={meta.param}")
+        if meta.field_std is not None:
+            click.echo(f"Field std  : {meta.field_std}")
+        if meta.abs_bound is not None:
+            click.echo(f"Abs bound  : {meta.abs_bound}")
         click.echo(f"Ghost cells: {meta.ghost_cells}")
         click.echo(f"Checksum   : {meta.source_checksum or 'n/a'}")
         click.echo(f"Source     : {meta.source_path or 'n/a'}")

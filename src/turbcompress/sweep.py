@@ -4,7 +4,7 @@ import csv
 
 import numpy as np
 
-from .codecs import get_codec
+from .codecs import error_grows_with_param
 from .metrics import basic_error_stats
 from .pipeline import roundtrip
 
@@ -18,7 +18,7 @@ def sweep_params(
     original_bytes = array.nbytes
     results = []
     for param in param_values:
-        compressed, decompressed = roundtrip(array, codec, mode, param)
+        compressed, decompressed, resolved = roundtrip(array, codec, mode, param)
         stats = basic_error_stats(array, decompressed)
         comp_ratio = original_bytes / len(compressed)
         results.append(
@@ -26,6 +26,8 @@ def sweep_params(
                 "codec": codec,
                 "mode": mode,
                 "param": param,
+                "field_std": resolved.field_std,
+                "abs_bound": resolved.abs_bound,
                 "compressed_bytes": len(compressed),
                 "compression_ratio": comp_ratio,
                 **stats,
@@ -59,10 +61,10 @@ def suggest_param_for_target_error(
     lo, hi = float(search_range[0]), float(search_range[1])
 
     def error_at(p: float) -> float:
-        _, d = roundtrip(array, codec, mode, p)
+        _, d, _ = roundtrip(array, codec, mode, p)
         return float(np.abs(array - d).max())
 
-    if get_codec(codec).error_grows_with_param(mode):
+    if error_grows_with_param(codec, mode):
         for _ in range(max_iters):
             mid = (lo + hi) / 2.0
             if abs(hi - lo) < tol:

@@ -20,6 +20,7 @@ rm -rf "$out"
 echo "== generating fields in $data"
 "$py" "$here/gen_fields.py"
 "$py" "$here/gen_chaotic_field.py"
+"$py" "$here/gen_channel_fields.py"
 
 shape=(--shape 64 64 64 --dtype float64 --order C)
 for codec in zfp sz3; do
@@ -35,6 +36,17 @@ for codec in zfp sz3; do
     "$tc" info "$out/$codec/phi_fld_0000.bin.$codec"
     "$tc" verify "$data/phi_fld_0000.bin" --codec "$codec" --mode "$mode" --param 1e-3 \
         "${shape[@]}" --threshold 1e-3
+done
+
+channel=(--shape 128 96 128 --dtype float32 --order F)
+for codec in zfp sz3; do
+    echo
+    echo "== $codec on channel fields (std, absolute error 1e-3 * std of each field)"
+    "$tc" batch-compress "$data/channel" "$out/channel-$codec" --codec "$codec" --mode std --param 1e-3 \
+        "${channel[@]}" --limit all --compute-error
+    "$tc" batch-decompress "$out/channel-$codec" --limit all
+    "$tc" info "$out/channel-$codec/u_fld_0000.bin.$codec"
+    "$tc" verify "$data/channel/p_fld_0000.bin" --codec "$codec" --mode std --param 1e-3 "${channel[@]}"
 done
 
 echo

@@ -10,7 +10,7 @@
 
     [[run]]
     codec = "sz3"
-    mode = "abs"                # default: the codec's default mode
+    mode = "abs"                # default: the codec's default mode; "std" works with every codec
     params = [1e-2, 1e-3]
 
 Every file of every dataset is compressed with every run's params, in memory and
@@ -31,7 +31,7 @@ from .batch import DEFAULT_COMPRESS_PATTERN, DEFAULT_FIELD_REGEX, select_files
 from .codecs import CodecUnavailable, check_mode, get_codec
 from .io import expected_nbytes, read_raw_binary
 from .metrics import basic_error_stats
-from .pipeline import check_decompressed
+from .pipeline import check_decompressed, resolve_mode
 from .runlog import RunLog
 from .viz import plot_ratio_vs_error
 
@@ -40,7 +40,7 @@ STAT_COLUMNS = [
     "value_range", "max_abs_error_over_range", "psnr_db",
 ]
 COLUMNS = [
-    "dataset", "file", "codec", "codec_version", "mode", "param",
+    "dataset", "file", "codec", "codec_version", "mode", "param", "field_std", "abs_bound",
     "original_bytes", "compressed_bytes", "compression_ratio", "bits_per_value",
     *STAT_COLUMNS,
     "compress_mb_s", "decompress_mb_s", "status", "error",
@@ -203,15 +203,19 @@ class BenchmarkResult:
         return sum(r["status"] != "ok" for r in self.rows)
 
 
-def _point(array, nbytes: int, codec, mode: str, param: float) -> dict:
+def _point(array, nbytes: int, codec_name: str, mode: str, param: float) -> dict:
+    codec = get_codec(codec_name)
+    resolved = resolve_mode(array, codec_name, mode, param)  # not timed: timings are the codec's
     t0 = time.perf_counter()
-    data = codec.compress(array, mode, param)
+    data = codec.compress(array, resolved.mode, resolved.param)
     t1 = time.perf_counter()
     rec = codec.decompress(data, array.shape, str(array.dtype))
     t2 = time.perf_counter()
     check_decompressed(rec, array.shape, str(array.dtype))
     ratio = nbytes / len(data)
     return {
+        "field_std": resolved.field_std,
+        "abs_bound": resolved.abs_bound,
         "compressed_bytes": len(data),
         "compression_ratio": ratio,
         "bits_per_value": 8 * array.dtype.itemsize / ratio,
@@ -256,13 +260,12 @@ def run_benchmark(
             array = read_raw_binary(path, ds.shape, ds.dtype, ds.order)
             nbytes = array.nbytes
             for run in config.runs:
-                codec = get_codec(run.codec)
                 for param in run.params:
                     row = {"dataset": ds.name, "file": os.path.basename(path), "codec": run.codec,
                            "codec_version": versions[run.codec], "mode": run.mode, "param": param,
                            "original_bytes": nbytes, "status": "ok", "error": None}
                     try:
-                        row.update(_point(array, nbytes, codec, run.mode, param))
+                        row.update(_point(array, nbytes, run.codec, run.mode, param))
                         total_orig += nbytes
                         total_comp += row["compressed_bytes"]
                     except Exception as e:
